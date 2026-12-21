@@ -1,0 +1,489 @@
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use proto::{
+    accept_handshake, configure_socket, read_raw_frame, write_raw_frame, EncryptedStream,
+    FrameHeader, PacketType, ProtoError, RegisterHost, RelayToken,
+};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio::time::{self, MissedTickBehavior};
+
+use crate::state::{ServerState, PENDING_RELAY_TTL};
+
+/// Default interval between server-initiated `Ping` heartbeats to registered hosts.
+pub const DEFAULT_PING_INTERVAL: Duration = Duration::from_secs(15);
+
+/// Default deadline for a host to answer a `Ping` with `Pong` before eviction.
+pub const DEFAULT_PONG_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Configurable heartbeat cadence for registered host control connections.
+#[derive(Debug, Clone, Copy)]
+pub struct HeartbeatConfig {
+    pub ping_interval: Duration,
+    pub pong_timeout: Duration,
+}
+
+impl Default for HeartbeatConfig {
+    fn default() -> Self {
+        Self {
+            ping_interval: DEFAULT_PING_INTERVAL,
+            pong_timeout: DEFAULT_PONG_TIMEOUT,
+        }
+    }
+}
+
+enum ControlChannel {
+    Raw(TcpStream),
+    Encrypted(EncryptedStream<TcpStream>),
+}
+
+impl ControlChannel {
+    async fn send_packet(
+        &mut self,
+        msg_type: PacketType,
+        timestamp_us: u32,
+        payload: &[u8],
+    ) -> Result<(), ProtoError> {
+        match self {
+            Self::Raw(stream) => write_raw_frame(stream, msg_type, timestamp_us, payload).await,
+            Self::Encrypted(enc) => enc.send_packet(msg_type, timestamp_us, payload).await,
+        }
+    }
+
+    async fn recv_packet(&mut self) -> Result<(FrameHeader, Vec<u8>), ProtoError> {
+        match self {
+            Self::Raw(stream) => read_raw_frame(stream).await,
+            Self::Encrypted(enc) => enc.recv_packet().await,
+        }
+    }
+}
+
+/// RAII guard that removes a host registration from `ServerState` on disconnect or error.
+struct HostRegistrationGuard {
+    state: Arc<ServerState>,
+    host_id: String,
+    connection_id: u64,
+}
+
+impl Drop for HostRegistrationGuard {
+    fn drop(&mut self) {
+        self.state
+            .remove_host_if_match(&self.host_id, self.connection_id);
+    }
+}
+
+/// Normalizes advertised endpoints with `local_port` and includes the observed peer IP when absent.
+#[must_use]
+pub fn normalize_endpoints(advertised: &[String], local_port: u16, peer_ip: IpAddr) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw in advertised {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let formatted = if trimmed.parse::<SocketAddr>().is_ok() {
+            trimmed.to_owned()
+        } else if let Ok(ip) = trimmed.parse::<IpAddr>() {
+            SocketAddr::new(ip, local_port).to_string()
+        } else {
+            format!("{trimmed}:{local_port}")
+        };
+        if !out.contains(&formatted) {
+            out.push(formatted);
+        }
+    }
+
+    if local_port > 0 {
+        let observed = SocketAddr::new(peer_ip, local_port).to_string();
+        if !out.contains(&observed) {
+            out.push(observed);
+        }
+    }
+
+    out
+}
+
+/// Runs the rendezvous TCP accept loop with default 15s heartbeat settings.
+pub async fn run_server(listener: TcpListener, state: Arc<ServerState>) -> std::io::Result<()> {
+    run_server_with_config(listener, state, HeartbeatConfig::default()).await
+}
+
+/// Runs the rendezvous TCP accept loop with custom heartbeat timings.
+pub async fn run_server_with_config(
+    listener: TcpListener,
+    state: Arc<ServerState>,
+    heartbeat: HeartbeatConfig,
+) -> std::io::Result<()> {
+    let cleanup_state = Arc::clone(&state);
+    let cleanup_task = tokio::spawn(async move {
+        let mut tick = time::interval(PENDING_RELAY_TTL / 2);
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            cleanup_state.evict_expired_relays(Instant::now());
+        }
+    });
+
+    let result = loop {
+        match listener.accept().await {
+            Ok((stream, peer_addr)) => {
+                let state = Arc::clone(&state);
+                tokio::spawn(async move {
+                    let _ = handle_connection(stream, peer_addr, state, heartbeat).await;
+                });
+            }
+            Err(err) => break Err(err),
+        }
+    };
+
+    cleanup_task.abort();
+    result
+}
+
+/// Dispatches an accepted client connection based on its initial framed packet.
+pub async fn handle_connection(
+    mut stream: TcpStream,
+    peer_addr: SocketAddr,
+    state: Arc<ServerState>,
+    heartbeat: HeartbeatConfig,
+) -> Result<(), ProtoError> {
+    configure_socket(&stream)?;
+
+    let (header, body) = read_raw_frame(&mut stream).await?;
+    match header.msg_type {
+        PacketType::RegisterHost => {
+            let reg = RegisterHost::decode(&body)?;
+            handle_host_registration(stream, peer_addr, reg, state, heartbeat).await
+        }
+        _ => Ok(()),
+    }
+}
+
+async fn handle_host_registration(
+    stream: TcpStream,
+    peer_addr: SocketAddr,
+    reg: RegisterHost,
+    state: Arc<ServerState>,
+    heartbeat: HeartbeatConfig,
+) -> Result<(), ProtoError> {
+    if reg.host_id.trim().is_empty() {
+        return Err(ProtoError::InvalidPayload("host_id must not be empty"));
+    }
+
+    let mut channel = match &state.authorized_hosts {
+        Some(allowed) => {
+            let (enc, _peer_pub) = accept_handshake(stream, Some(allowed)).await?;
+            ControlChannel::Encrypted(enc)
+        }
+        None => ControlChannel::Raw(stream),
+    };
+
+    let endpoints = normalize_endpoints(&reg.endpoints, reg.local_port, peer_addr.ip());
+    let (control_tx, mut control_rx) = mpsc::channel::<RelayToken>(32);
+    let connection_id = state.next_connection_id();
+    let host_id = reg.host_id;
+
+    state.register_host(host_id.clone(), endpoints, control_tx, connection_id);
+    let _guard = HostRegistrationGuard {
+        state: Arc::clone(&state),
+        host_id: host_id.clone(),
+        connection_id,
+    };
+
+    // Confirm successful registration (and completed auth when --auth-hosts is active).
+    channel.send_packet(PacketType::Pong, 0, &[]).await?;
+
+    let mut ping_interval = time::interval(heartbeat.ping_interval);
+    ping_interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    // Skip the immediate first tick so the first Ping goes out after one full interval.
+    ping_interval.tick().await;
+
+    let mut awaiting_pong_since: Option<Instant> = None;
+    let mut ping_seq: u32 = 1;
+
+    loop {
+        let pong_deadline = async {
+            match awaiting_pong_since {
+                Some(sent_at) => {
+                    let deadline = sent_at + heartbeat.pong_timeout;
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    time::sleep(remaining).await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
+
+        tokio::select! {
+            maybe_relay = control_rx.recv() => {
+                let Some(token) = maybe_relay else {
+                    break;
+                };
+                channel
+                    .send_packet(PacketType::RelayRequest, 0, &token.encode())
+                    .await?;
+            }
+            _ = ping_interval.tick() => {
+                if awaiting_pong_since.is_none() {
+                    channel.send_packet(PacketType::Ping, ping_seq, &[]).await?;
+                    ping_seq = ping_seq.wrapping_add(1);
+                    awaiting_pong_since = Some(Instant::now());
+                }
+            }
+            _ = pong_deadline => {
+                // Host missed its heartbeat Pong deadline; drop guard will evict host_id.
+                break;
+            }
+            packet = channel.recv_packet() => {
+                match packet {
+                    Ok((hdr, body)) => {
+                        state.touch_host(&host_id, connection_id);
+                        match hdr.msg_type {
+                            PacketType::Pong => {
+                                awaiting_pong_since = None;
+                            }
+                            PacketType::Ping => {
+                                channel.send_packet(PacketType::Pong, hdr.timestamp_us, &body).await?;
+                            }
+                            _ => {}
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use proto::{
+        complete_initiator_handshake, read_raw_frame, write_raw_frame, AuthChallenge, PacketType,
+        RegisterHost, SigningKey,
+    };
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio::time;
+
+    use super::{run_server_with_config, HeartbeatConfig};
+    use crate::state::ServerState;
+
+    fn test_key(seed: u8) -> SigningKey {
+        SigningKey::from_bytes(&[seed; 32])
+    }
+
+    #[tokio::test]
+    async fn test_host_registration_and_disconnect_eviction() {
+        let state = ServerState::new(None);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_state = Arc::clone(&state);
+        let server_task = tokio::spawn(async move {
+            let _ =
+                run_server_with_config(listener, server_state, HeartbeatConfig::default()).await;
+        });
+
+        let mut host = TcpStream::connect(addr).await.unwrap();
+        let reg = RegisterHost {
+            host_id: "office-pc".into(),
+            local_port: 21118,
+            endpoints: vec!["192.168.1.50".into()],
+        };
+        write_raw_frame(
+            &mut host,
+            PacketType::RegisterHost,
+            0,
+            &reg.encode().unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let (hdr, _) = read_raw_frame(&mut host).await.unwrap();
+        assert_eq!(hdr.msg_type, PacketType::Pong);
+        assert_eq!(state.list_host_ids(), vec!["office-pc"]);
+        let endpoints = state.hosts.get("office-pc").unwrap().endpoints.clone();
+        assert!(endpoints.contains(&"192.168.1.50:21118".to_owned()));
+        assert!(endpoints.contains(&"127.0.0.1:21118".to_owned()));
+
+        // Dropping the TCP socket evicts the host cleanly.
+        drop(host);
+        for _ in 0..40 {
+            if state.list_host_ids().is_empty() {
+                break;
+            }
+            time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(state.list_host_ids().is_empty());
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn test_auth_hosts_accepts_authorized_and_rejects_unauthorized_host() {
+        let allowed_key = test_key(0x31);
+        let intruder_key = test_key(0x99);
+        let mut allowed = HashSet::new();
+        allowed.insert(allowed_key.verifying_key().to_bytes());
+
+        let state = ServerState::new(Some(allowed));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_state = Arc::clone(&state);
+        let server_task = tokio::spawn(async move {
+            let _ =
+                run_server_with_config(listener, server_state, HeartbeatConfig::default()).await;
+        });
+
+        // 1. Unauthorized host fails authentication and is never added to registry.
+        let mut intruder = TcpStream::connect(addr).await.unwrap();
+        let intruder_reg = RegisterHost {
+            host_id: "rogue-pc".into(),
+            local_port: 21118,
+            endpoints: vec!["10.0.0.9".into()],
+        };
+        write_raw_frame(
+            &mut intruder,
+            PacketType::RegisterHost,
+            0,
+            &intruder_reg.encode().unwrap(),
+        )
+        .await
+        .unwrap();
+        let (hdr, body) = read_raw_frame(&mut intruder).await.unwrap();
+        assert_eq!(hdr.msg_type, PacketType::AuthChallenge);
+        let challenge = AuthChallenge::decode(&body).unwrap();
+        let mut intruder_enc = complete_initiator_handshake(intruder, challenge, &intruder_key)
+            .await
+            .unwrap();
+        assert!(intruder_enc.recv_packet().await.is_err());
+        assert!(state.list_host_ids().is_empty());
+
+        // 2. Authorized host completes handshake and is registered.
+        let mut legit = TcpStream::connect(addr).await.unwrap();
+        let legit_reg = RegisterHost {
+            host_id: "trusted-pc".into(),
+            local_port: 21118,
+            endpoints: vec!["10.0.0.5".into()],
+        };
+        write_raw_frame(
+            &mut legit,
+            PacketType::RegisterHost,
+            0,
+            &legit_reg.encode().unwrap(),
+        )
+        .await
+        .unwrap();
+        let (hdr, body) = read_raw_frame(&mut legit).await.unwrap();
+        assert_eq!(hdr.msg_type, PacketType::AuthChallenge);
+        let challenge = AuthChallenge::decode(&body).unwrap();
+        let mut legit_enc = complete_initiator_handshake(legit, challenge, &allowed_key)
+            .await
+            .unwrap();
+        let (ack_hdr, _) = legit_enc.recv_packet().await.unwrap();
+        assert_eq!(ack_hdr.msg_type, PacketType::Pong);
+        assert_eq!(state.list_host_ids(), vec!["trusted-pc"]);
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn test_heartbeat_evicts_unresponsive_host_on_pong_timeout() {
+        let state = ServerState::new(None);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let fast_hb = HeartbeatConfig {
+            ping_interval: Duration::from_millis(30),
+            pong_timeout: Duration::from_millis(40),
+        };
+        let server_state = Arc::clone(&state);
+        let server_task = tokio::spawn(async move {
+            let _ = run_server_with_config(listener, server_state, fast_hb).await;
+        });
+
+        let mut silent_host = TcpStream::connect(addr).await.unwrap();
+        let reg = RegisterHost {
+            host_id: "silent-pc".into(),
+            local_port: 21118,
+            endpoints: vec![],
+        };
+        write_raw_frame(
+            &mut silent_host,
+            PacketType::RegisterHost,
+            0,
+            &reg.encode().unwrap(),
+        )
+        .await
+        .unwrap();
+        let (hdr, _) = read_raw_frame(&mut silent_host).await.unwrap();
+        assert_eq!(hdr.msg_type, PacketType::Pong);
+        assert_eq!(state.list_host_ids(), vec!["silent-pc"]);
+
+        // Read the server Ping but intentionally do not send Pong.
+        let (ping_hdr, _) = read_raw_frame(&mut silent_host).await.unwrap();
+        assert_eq!(ping_hdr.msg_type, PacketType::Ping);
+
+        for _ in 0..40 {
+            if state.list_host_ids().is_empty() {
+                break;
+            }
+            time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(state.list_host_ids().is_empty());
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn test_heartbeat_keeps_responsive_host_alive() {
+        let state = ServerState::new(None);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let fast_hb = HeartbeatConfig {
+            ping_interval: Duration::from_millis(25),
+            pong_timeout: Duration::from_millis(60),
+        };
+        let server_state = Arc::clone(&state);
+        let server_task = tokio::spawn(async move {
+            let _ = run_server_with_config(listener, server_state, fast_hb).await;
+        });
+
+        let mut host = TcpStream::connect(addr).await.unwrap();
+        let reg = RegisterHost {
+            host_id: "healthy-pc".into(),
+            local_port: 21118,
+            endpoints: vec![],
+        };
+        write_raw_frame(
+            &mut host,
+            PacketType::RegisterHost,
+            0,
+            &reg.encode().unwrap(),
+        )
+        .await
+        .unwrap();
+        let (ack, _) = read_raw_frame(&mut host).await.unwrap();
+        assert_eq!(ack.msg_type, PacketType::Pong);
+
+        // Answer three consecutive Pings and verify host remains registered.
+        for _ in 0..3 {
+            let (ping_hdr, _) = read_raw_frame(&mut host).await.unwrap();
+            assert_eq!(ping_hdr.msg_type, PacketType::Ping);
+            write_raw_frame(&mut host, PacketType::Pong, ping_hdr.timestamp_us, &[])
+                .await
+                .unwrap();
+        }
+        assert_eq!(state.list_host_ids(), vec!["healthy-pc"]);
+
+        server_task.abort();
+    }
+}

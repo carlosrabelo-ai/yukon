@@ -117,7 +117,18 @@ where
         });
     }
     let challenge = AuthChallenge::decode(&body)?;
+    complete_initiator_handshake(stream, challenge, signing_key).await
+}
 
+/// Completes the initiator side of the handshake after `AuthChallenge` has already been read.
+pub async fn complete_initiator_handshake<S>(
+    mut stream: S,
+    challenge: AuthChallenge,
+    signing_key: &SigningKey,
+) -> Result<EncryptedStream<S>, ProtoError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let secret_i = EphemeralSecret::random_from_rng(OsRng);
     let pub_i = PublicKey::from(&secret_i).to_bytes();
 

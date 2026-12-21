@@ -2,6 +2,7 @@ use std::env;
 use std::process::ExitCode;
 
 use rendezvous_server::config::{load_auth_hosts, parse_args, CliAction, USAGE};
+use rendezvous_server::server::run_server;
 use rendezvous_server::state::ServerState;
 use tokio::net::TcpListener;
 
@@ -48,8 +49,18 @@ async fn main() -> ExitCode {
                 listener.local_addr().unwrap_or(config.bind)
             );
 
-            let _ = tokio::signal::ctrl_c().await;
-            eprintln!("rendezvous-server: shutting down");
+            tokio::select! {
+                res = run_server(listener, state) => {
+                    if let Err(err) = res {
+                        eprintln!("rendezvous-server: server error: {err}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+                _ = tokio::signal::ctrl_c() => {
+                    eprintln!("rendezvous-server: shutting down");
+                }
+            }
+
             ExitCode::SUCCESS
         }
         Err(err) => {
