@@ -483,6 +483,7 @@ name = "remote-viewer"
 version = "0.1.0"
 dependencies = [
  "proto",
+ "tokio",
 ]
 
 [[package]]

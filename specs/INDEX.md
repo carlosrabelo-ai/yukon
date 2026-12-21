@@ -40,7 +40,7 @@ Gates:
 | 004 | `done` | 003 | [Protocol E2E cryptography](004-proto-crypto.md) |
 | 005 | `done` | 004 | [Remote host direct mode](005-host-direct.md) |
 | 006 | `done` | 005 | [Remote host capture and input](006-host-capture-input.md) |
-| 007 | `specified` | 004, 006 | [Remote viewer direct mode](007-viewer-direct.md) |
+| 007 | `implementing` | 004, 006 | [Remote viewer direct mode](007-viewer-direct.md) |
 | 008 | `specified` | 003, 004 | [Rendezvous server](008-rendezvous-server.md) |
 | 009 | `specified` | 005, 007, 008 | [Rendezvous host and viewer integration](009-rendezvous-integration.md) |
 | 010 | `specified` | 006, 008, 009 | [Release and cross-compilation](010-cross-compilation.md) |
