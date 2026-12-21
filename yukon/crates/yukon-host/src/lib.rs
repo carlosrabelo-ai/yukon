@@ -6,3 +6,4 @@ pub mod net;
 pub mod pipeline;
 pub mod platform;
 pub mod rendezvous;
+pub mod service;

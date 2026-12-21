@@ -1,0 +1,28 @@
+# Yukon Host managed configuration for Windows (install at C:\ProgramData\Yukon\host.conf)
+
+# Address for direct viewer connections
+listen = 0.0.0.0:4050
+
+# Viewer authentication (choose password, authorized_keys, or both)
+password = change-me-classroom-password
+# authorized_keys = C:\ProgramData\Yukon\authorized_keys
+
+# Administrator password protecting the local Control Panel (generate with: yukon-host.exe --hash-password)
+admin_password = sha256:00000000000000000000000000000000:0000000000000000000000000000000000000000000000000000000000000000
+
+# Embedded local Web Control Panel (bind to loopback only)
+control_listen = 127.0.0.1:4051
+
+# Managed / classroom defaults
+managed = true
+view_only = true
+
+# Display & video settings (0 = primary DXGI monitor)
+monitor = 0
+fps = 30
+bitrate = 2000000
+
+# Optional rendezvous server registration
+# server = 203.0.113.10:4000
+# id = lab-win-01
+# key_dir = C:\ProgramData\Yukon\keys

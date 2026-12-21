@@ -1,0 +1,16 @@
+[Unit]
+Description=Yukon Remote Desktop Host (Managed Mode)
+After=network-online.target graphical.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+ExecStart=/usr/local/bin/yukon-host --config /etc/yukon/host.conf --managed
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

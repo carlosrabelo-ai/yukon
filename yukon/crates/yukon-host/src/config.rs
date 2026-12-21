@@ -37,6 +37,7 @@ OPTIONS:
     --authorized-keys <file>     Path to authorized_keys file (OpenSSH ssh-ed25519 or hex, hot-reloaded)
     --no-random-password         Disable automatic ephemeral session password when no auth is set
     --managed                    Run in managed/classroom mode (ignores portal close and SIGHUP, requires explicit auth)
+    --service                    Run as a Windows Service under the Win32 Service Control Manager (Windows only)
     --view-only                  Start with remote mouse and keyboard input disabled
     --admin-password <secret>    Administrator password or sha256:<salt>:<digest> hash (or YUKON_ADMIN_PASSWORD)
     --admin-password-file <path> Read administrator password or hash from file
@@ -252,6 +253,7 @@ pub struct HostConfig {
     pub authorized_keys_override: Option<PathBuf>,
     pub no_random_password: bool,
     pub managed: bool,
+    pub service: bool,
     pub view_only: bool,
     pub admin_password: Option<String>,
     pub admin_password_file: Option<PathBuf>,
@@ -364,6 +366,7 @@ where
     let mut authorized_keys_override: Option<PathBuf> = None;
     let mut no_random_password = false;
     let mut managed = false;
+    let mut service = false;
     let mut view_only = false;
     let mut admin_password: Option<String> = None;
     let mut admin_password_file: Option<PathBuf> = None;
@@ -417,6 +420,9 @@ where
                 }
                 "managed" => {
                     managed = parse_bool(&k, &v)?;
+                }
+                "service" => {
+                    service = parse_bool(&k, &v)?;
                 }
                 "view_only" => {
                     view_only = parse_bool(&k, &v)?;
@@ -527,6 +533,9 @@ where
             "--managed" => {
                 managed = true;
             }
+            "--service" => {
+                service = true;
+            }
             "--view-only" => {
                 view_only = true;
             }
@@ -624,6 +633,7 @@ where
         authorized_keys_override,
         no_random_password,
         managed,
+        service,
         view_only,
         admin_password,
         admin_password_file,
@@ -1068,5 +1078,14 @@ mod tests {
         assert!(env_id.generated_password.is_none());
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_parse_service_flag_and_config_key() {
+        let CliAction::Run(cfg) = parse_args(["--listen", "0.0.0.0:4050", "--service"]).unwrap()
+        else {
+            panic!("expected Run");
+        };
+        assert!(cfg.service);
     }
 }
