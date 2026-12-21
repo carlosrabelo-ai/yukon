@@ -1,7 +1,24 @@
+use std::io::{self, ErrorKind};
 use std::net::SocketAddr;
+use std::time::Duration;
 
-use proto::{configure_socket, initiate_handshake, EncryptedStream, ProtoError, SigningKey};
+use proto::{
+    configure_socket, initiate_handshake, read_raw_frame, write_raw_frame, EncryptedStream,
+    LookupHost, LookupResult, PacketType, ProtoError, RelayToken, SigningKey,
+};
 use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio::time;
+
+/// Strict direct TCP connection timeout before Smart Connect falls back to relay.
+pub const DIRECT_CONNECT_TIMEOUT: Duration = Duration::from_millis(400);
+
+/// Indicates which transport path Smart Connect established.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectTransport {
+    Direct(SocketAddr),
+    Relay(SocketAddr),
+}
 
 /// Opens a direct TCP connection (`TCP_NODELAY = true`) and completes the E2E handshake.
 pub async fn connect_direct(
@@ -11,6 +28,117 @@ pub async fn connect_direct(
     let stream = TcpStream::connect(addr).await?;
     configure_socket(&stream)?;
     initiate_handshake(stream, signing_key).await
+}
+
+/// Queries the rendezvous server with `LookupHost(host_id)` and returns its `LookupResult`.
+pub async fn lookup_hosts(server: SocketAddr, host_id: &str) -> Result<LookupResult, ProtoError> {
+    let mut stream = TcpStream::connect(server).await?;
+    configure_socket(&stream)?;
+    let req = LookupHost {
+        host_id: host_id.to_owned(),
+    };
+    write_raw_frame(&mut stream, PacketType::LookupHost, 0, &req.encode()?).await?;
+
+    let (hdr, body) = read_raw_frame(&mut stream).await?;
+    if hdr.msg_type != PacketType::LookupResult {
+        return Err(ProtoError::UnexpectedPacket {
+            expected: PacketType::LookupResult,
+            actual: hdr.msg_type,
+        });
+    }
+    LookupResult::decode(&body)
+}
+
+/// Returns the sorted list of online host IDs registered on `server` (`--list`).
+pub async fn list_online_hosts(server: SocketAddr) -> Result<Vec<String>, ProtoError> {
+    let result = lookup_hosts(server, "").await?;
+    Ok(result.host_list)
+}
+
+/// Smart Connect: queries `server` for `host_id`, attempts direct TCP + E2E handshake within
+/// [`DIRECT_CONNECT_TIMEOUT`] (400ms), and automatically falls back to `RelayBind` on timeout/failure.
+pub async fn connect_smart(
+    server: SocketAddr,
+    host_id: &str,
+    signing_key: &SigningKey,
+) -> Result<(EncryptedStream<TcpStream>, ConnectTransport), ProtoError> {
+    let lookup = lookup_hosts(server, host_id).await?;
+    if !lookup.found {
+        return Err(ProtoError::Io(io::Error::new(
+            ErrorKind::NotFound,
+            format!("host '{host_id}' not found on rendezvous server {server}"),
+        )));
+    }
+
+    if let Some((enc, addr)) = try_direct_endpoints(&lookup.endpoints, signing_key).await {
+        return Ok((enc, ConnectTransport::Direct(addr)));
+    }
+
+    let token = lookup.relay_token.ok_or_else(|| {
+        ProtoError::Io(io::Error::new(
+            ErrorKind::ConnectionRefused,
+            "direct connection failed and server did not provide a relay token",
+        ))
+    })?;
+
+    let mut relay_stream = TcpStream::connect(server).await?;
+    configure_socket(&relay_stream)?;
+    write_raw_frame(
+        &mut relay_stream,
+        PacketType::RelayBind,
+        0,
+        &RelayToken {
+            session_token: token,
+        }
+        .encode(),
+    )
+    .await?;
+
+    let enc = initiate_handshake(relay_stream, signing_key).await?;
+    Ok((enc, ConnectTransport::Relay(server)))
+}
+
+async fn try_direct_endpoints(
+    endpoints: &[String],
+    signing_key: &SigningKey,
+) -> Option<(EncryptedStream<TcpStream>, SocketAddr)> {
+    let addrs: Vec<SocketAddr> = endpoints
+        .iter()
+        .filter_map(|ep| ep.parse::<SocketAddr>().ok())
+        .collect();
+    if addrs.is_empty() {
+        return None;
+    }
+
+    let (tx, mut rx) = mpsc::channel(addrs.len());
+    let mut handles = Vec::with_capacity(addrs.len());
+
+    for addr in addrs {
+        let key = signing_key.clone();
+        let tx = tx.clone();
+        handles.push(tokio::spawn(async move {
+            let attempt = async {
+                let stream = TcpStream::connect(addr).await?;
+                configure_socket(&stream)?;
+                initiate_handshake(stream, &key).await
+            };
+            if let Ok(Ok(enc)) = time::timeout(DIRECT_CONNECT_TIMEOUT, attempt).await {
+                let _ = tx.send((enc, addr)).await;
+            }
+        }));
+    }
+    drop(tx);
+
+    let winner = time::timeout(DIRECT_CONNECT_TIMEOUT, rx.recv())
+        .await
+        .ok()
+        .flatten();
+
+    for handle in handles {
+        handle.abort();
+    }
+
+    winner
 }
 
 #[cfg(test)]

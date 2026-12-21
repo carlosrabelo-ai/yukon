@@ -1,6 +1,6 @@
 # 009 — Rendezvous host and viewer integration
 
-- Status: `implementing`
+- Status: `done`
 - Depends on: `005`, `007`, `008`
 
 ## Goal
@@ -57,4 +57,4 @@ Check a box only in the change that implements that task. One change implements 
 
 - [x] 009.1 Add `remote-host` rendezvous client with exponential backoff — parse `--server` and `--id`, maintain outbound `RegisterHost`/`Ping`/`Pong` with 1s–30s backoff without affecting direct sessions.
 - [x] 009.2 Add `remote-host` on-demand `RelayBind` data tunnels — spawn authenticated viewer sessions on `RelayRequest` and add integration tests in `tests/host_rendezvous.rs`.
-- [ ] 009.3 Add `remote-viewer` `--list` and Smart Connect (400ms timeout → relay fallback) — implement lookup, 400ms direct attempt, `RelayBind` fallback, and integration tests in `tests/smart_connect.rs`.
+- [x] 009.3 Add `remote-viewer` `--list` and Smart Connect (400ms timeout → relay fallback) — implement lookup, 400ms direct attempt, `RelayBind` fallback, and integration tests in `tests/smart_connect.rs`.

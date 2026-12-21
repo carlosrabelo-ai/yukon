@@ -1,11 +1,10 @@
 use std::env;
-use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::thread;
 
 use proto::{encode_hex, PacketType, SigningKey};
-use remote_viewer::config::{load_identity, parse_args, CliAction, USAGE};
-use remote_viewer::connect::connect_direct;
+use remote_viewer::config::{load_identity, parse_args, CliAction, ConnectMode, USAGE};
+use remote_viewer::connect::{connect_direct, connect_smart, list_online_hosts, ConnectTransport};
 use remote_viewer::ui::{run_viewer_ui, OutgoingInput, ViewerEvent};
 use remote_viewer::video::VideoDecoder;
 use tokio::net::TcpStream;
@@ -13,18 +12,43 @@ use tokio::sync::mpsc::{self, UnboundedReceiver};
 use winit::event_loop::{EventLoop, EventLoopProxy};
 
 async fn run_network_session(
-    addr: SocketAddr,
+    mode: ConnectMode,
     signing_key: SigningKey,
     proxy: EventLoopProxy<ViewerEvent>,
     mut input_rx: UnboundedReceiver<OutgoingInput>,
 ) {
-    let stream = match connect_direct(addr, &signing_key).await {
-        Ok(s) => s,
-        Err(err) => {
-            let _ = proxy.send_event(ViewerEvent::Disconnected(format!(
-                "failed to connect to {addr}: {err}"
-            )));
-            return;
+    let stream = match mode {
+        ConnectMode::Direct(addr) => match connect_direct(addr, &signing_key).await {
+            Ok(s) => s,
+            Err(err) => {
+                let _ = proxy.send_event(ViewerEvent::Disconnected(format!(
+                    "failed to connect to {addr}: {err}"
+                )));
+                return;
+            }
+        },
+        ConnectMode::SmartConnect { server, host_id } => {
+            match connect_smart(server, &host_id, &signing_key).await {
+                Ok((s, transport)) => {
+                    match transport {
+                        ConnectTransport::Direct(ep) => {
+                            println!("remote-viewer: connected directly to '{host_id}' via {ep}");
+                        }
+                        ConnectTransport::Relay(srv) => {
+                            println!(
+                                "remote-viewer: connected to '{host_id}' via zero-copy relay {srv}"
+                            );
+                        }
+                    }
+                    s
+                }
+                Err(err) => {
+                    let _ = proxy.send_event(ViewerEvent::Disconnected(format!(
+                        "failed to connect to '{host_id}' via {server}: {err}"
+                    )));
+                    return;
+                }
+            }
         }
     };
 
@@ -135,6 +159,31 @@ fn main() -> ExitCode {
             );
             ExitCode::SUCCESS
         }
+        Ok(CliAction::List { server }) => {
+            let rt = match tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(err) => {
+                    eprintln!("remote-viewer: failed to initialize runtime: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+
+            match rt.block_on(list_online_hosts(server)) {
+                Ok(hosts) => {
+                    for id in hosts {
+                        println!("{id}");
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("remote-viewer: failed to query {server}: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Ok(CliAction::Run(config)) => {
             let signing_key = match load_identity(&config) {
                 Ok(key) => key,
@@ -144,11 +193,25 @@ fn main() -> ExitCode {
                 }
             };
 
-            println!(
-                "remote-viewer connecting to {} (pub={})",
-                config.ip,
-                encode_hex(signing_key.verifying_key().as_bytes())
-            );
+            let title = match &config.mode {
+                ConnectMode::Direct(ip) => {
+                    println!(
+                        "remote-viewer connecting to {} (pub={})",
+                        ip,
+                        encode_hex(signing_key.verifying_key().as_bytes())
+                    );
+                    format!("Yukon — {ip}")
+                }
+                ConnectMode::SmartConnect { server, host_id } => {
+                    println!(
+                        "remote-viewer connecting to '{}' via {} (pub={})",
+                        host_id,
+                        server,
+                        encode_hex(signing_key.verifying_key().as_bytes())
+                    );
+                    format!("Yukon — {host_id}")
+                }
+            };
 
             let event_loop = match EventLoop::<ViewerEvent>::with_user_event().build() {
                 Ok(el) => el,
@@ -160,7 +223,7 @@ fn main() -> ExitCode {
             let proxy = event_loop.create_proxy();
             let (input_tx, input_rx) = mpsc::unbounded_channel();
 
-            let addr = config.ip;
+            let mode = config.mode;
             thread::spawn(move || {
                 let rt = match tokio::runtime::Builder::new_multi_thread()
                     .enable_all()
@@ -174,10 +237,9 @@ fn main() -> ExitCode {
                         return;
                     }
                 };
-                rt.block_on(run_network_session(addr, signing_key, proxy, input_rx));
+                rt.block_on(run_network_session(mode, signing_key, proxy, input_rx));
             });
 
-            let title = format!("Yukon — {}", config.ip);
             if let Err(err) = run_viewer_ui(event_loop, title, input_tx) {
                 eprintln!("remote-viewer: {err}");
                 return ExitCode::FAILURE;

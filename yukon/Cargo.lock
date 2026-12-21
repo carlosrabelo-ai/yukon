@@ -1483,6 +1483,8 @@ version = "0.1.0"
 dependencies = [
  "openh264",
  "proto",
+ "remote-host",
+ "rendezvous-server",
  "softbuffer",
  "tokio",
  "winit",

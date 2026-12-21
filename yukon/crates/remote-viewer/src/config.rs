@@ -8,18 +8,30 @@ remote-viewer - Yukon native remote desktop viewer
 
 USAGE:
     remote-viewer --ip <ip:port> [--key-dir <dir>]
+    remote-viewer --server <ip:port> --id <host_id> [--key-dir <dir>]
+    remote-viewer --server <ip:port> --list
 
 OPTIONS:
-    --ip <ip:port>         Connect directly to a remote host (required)
+    --ip <ip:port>         Connect directly to a remote host
+    --server <ip:port>     Rendezvous server address
+    --id <host_id>         Target host identifier (requires --server)
+    --list                 List online hosts registered on --server
     --key-dir <dir>        Directory for viewer.key / viewer.pub (default: .)
     -h, --help             Print help information
     -V, --version          Print version information
 ";
 
-/// Parsed direct-mode configuration for `remote-viewer`.
+/// Connection target mode for `remote-viewer`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectMode {
+    Direct(SocketAddr),
+    SmartConnect { server: SocketAddr, host_id: String },
+}
+
+/// Parsed session configuration for `remote-viewer`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ViewerConfig {
-    pub ip: SocketAddr,
+    pub mode: ConnectMode,
     pub key_dir: PathBuf,
 }
 
@@ -28,6 +40,7 @@ pub struct ViewerConfig {
 pub enum CliAction {
     Help,
     Version,
+    List { server: SocketAddr },
     Run(ViewerConfig),
 }
 
@@ -46,6 +59,9 @@ where
     }
 
     let mut ip: Option<SocketAddr> = None;
+    let mut server: Option<SocketAddr> = None;
+    let mut host_id: Option<String> = None;
+    let mut list = false;
     let mut key_dir = PathBuf::from(".");
 
     let mut i = 0;
@@ -58,6 +74,23 @@ where
                         .map_err(|e| format!("invalid --ip address '{val}': {e}"))?,
                 );
             }
+            "--server" => {
+                let val = next_value(&items, &mut i, "--server")?;
+                server = Some(
+                    val.parse::<SocketAddr>()
+                        .map_err(|e| format!("invalid --server address '{val}': {e}"))?,
+                );
+            }
+            "--id" => {
+                let val = next_value(&items, &mut i, "--id")?;
+                if val.trim().is_empty() {
+                    return Err("--id must not be empty".to_owned());
+                }
+                host_id = Some(val.to_owned());
+            }
+            "--list" => {
+                list = true;
+            }
             "--key-dir" => {
                 let val = next_value(&items, &mut i, "--key-dir")?;
                 key_dir = PathBuf::from(val);
@@ -69,9 +102,43 @@ where
         i += 1;
     }
 
-    let ip = ip.ok_or_else(|| "missing required option --ip <ip:port>".to_owned())?;
+    if let Some(direct_ip) = ip {
+        if server.is_some() || host_id.is_some() || list {
+            return Err("--ip cannot be combined with --server, --id, or --list".to_owned());
+        }
+        return Ok(CliAction::Run(ViewerConfig {
+            mode: ConnectMode::Direct(direct_ip),
+            key_dir,
+        }));
+    }
 
-    Ok(CliAction::Run(ViewerConfig { ip, key_dir }))
+    if let Some(srv) = server {
+        if list && host_id.is_some() {
+            return Err("--list cannot be combined with --id".to_owned());
+        }
+        if list {
+            return Ok(CliAction::List { server: srv });
+        }
+        if let Some(id) = host_id {
+            return Ok(CliAction::Run(ViewerConfig {
+                mode: ConnectMode::SmartConnect {
+                    server: srv,
+                    host_id: id,
+                },
+                key_dir,
+            }));
+        }
+        return Err("--server requires either --id <host_id> or --list".to_owned());
+    }
+
+    if list {
+        return Err("--list requires --server <ip:port>".to_owned());
+    }
+    if host_id.is_some() {
+        return Err("--id requires --server <ip:port>".to_owned());
+    }
+
+    Err("missing connection target: specify --ip <ip:port> or --server <ip:port>".to_owned())
 }
 
 fn next_value<'a>(items: &'a [String], index: &mut usize, flag: &str) -> Result<&'a str, String> {
@@ -93,7 +160,7 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use super::{load_identity, parse_args, CliAction};
+    use super::{load_identity, parse_args, CliAction, ConnectMode};
 
     fn unique_temp_dir(label: &str) -> PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -113,15 +180,44 @@ mod tests {
         let CliAction::Run(cfg) = action else {
             panic!("expected Run action");
         };
-        assert_eq!(cfg.ip, "127.0.0.1:21118".parse().unwrap());
+        assert_eq!(
+            cfg.mode,
+            ConnectMode::Direct("127.0.0.1:21118".parse().unwrap())
+        );
         assert_eq!(cfg.key_dir, PathBuf::from("."));
 
         let action = parse_args(["--ip", "192.168.1.50:21118", "--key-dir", "/tmp/keys"]).unwrap();
         let CliAction::Run(cfg) = action else {
             panic!("expected Run action");
         };
-        assert_eq!(cfg.ip, "192.168.1.50:21118".parse().unwrap());
+        assert_eq!(
+            cfg.mode,
+            ConnectMode::Direct("192.168.1.50:21118".parse().unwrap())
+        );
         assert_eq!(cfg.key_dir, PathBuf::from("/tmp/keys"));
+    }
+
+    #[test]
+    fn test_parse_rendezvous_smart_connect_and_list() {
+        let action = parse_args(["--server", "127.0.0.1:21116", "--list"]).unwrap();
+        assert_eq!(
+            action,
+            CliAction::List {
+                server: "127.0.0.1:21116".parse().unwrap()
+            }
+        );
+
+        let action = parse_args(["--server", "127.0.0.1:21116", "--id", "work-pc"]).unwrap();
+        let CliAction::Run(cfg) = action else {
+            panic!("expected Run action");
+        };
+        assert_eq!(
+            cfg.mode,
+            ConnectMode::SmartConnect {
+                server: "127.0.0.1:21116".parse().unwrap(),
+                host_id: "work-pc".to_owned(),
+            }
+        );
     }
 
     #[test]
@@ -130,6 +226,19 @@ mod tests {
         assert!(parse_args(["--ip"]).is_err());
         assert!(parse_args(["--ip", "not-an-addr"]).is_err());
         assert!(parse_args(["--unknown"]).is_err());
+        assert!(parse_args(["--list"]).is_err());
+        assert!(parse_args(["--id", "work-pc"]).is_err());
+        assert!(parse_args(["--server", "127.0.0.1:21116"]).is_err());
+        assert!(parse_args(["--server", "127.0.0.1:21116", "--id", "work-pc", "--list",]).is_err());
+        assert!(parse_args([
+            "--ip",
+            "127.0.0.1:21118",
+            "--server",
+            "127.0.0.1:21116",
+            "--id",
+            "work-pc",
+        ])
+        .is_err());
     }
 
     #[test]

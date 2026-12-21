@@ -10,3 +10,7 @@ proto = { path = "../proto" }
 softbuffer = "0.4"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 winit = "0.30"
+
+[dev-dependencies]
+remote-host = { path = "../remote-host" }
+rendezvous-server = { path = "../rendezvous-server" }
