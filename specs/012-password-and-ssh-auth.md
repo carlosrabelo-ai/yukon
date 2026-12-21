@@ -1,6 +1,6 @@
 # 012 — Password and OpenSSH Key Authentication
 
-- Status: `implementing`
+- Status: `done`
 - Depends on: `004`, `005`, `007`, `009`
 
 ## Goal
@@ -113,4 +113,4 @@ Check a box only in the change that implements that task. One change implements 
 - [x] 012.2 Implement dual-method (`Ed25519` + `Password`) handshake in `yukon-proto` — extend `AuthChallenge`/`AuthResponse` with `AUTH_METHOD_*` negotiation, implement X25519+PSK password proof, constant-time verification, failure delay, and `HostAuthPolicy` in `crates/yukon-proto/src/{payload.rs,handshake.rs}` with async tests.
 - [x] 012.3 Wire password auth, ephemeral session password, and `--ssh-auth` hot-reload in `yukon-host` — add `--password`, `YUKON_PASSWORD`, `--password-file`, `--ssh-auth`, `--no-random-password`, per-connection `authorized_keys` hot-reload, and integration tests in `crates/yukon-host/tests/host_direct.rs`.
 - [x] 012.4 Wire `-i`/`~/.ssh/id_ed25519`, `--password`/`YUKON_PASSWORD`, and no-echo prompt in `yukon-viewer` — implement auto-negotiation on `AuthChallenge`, remove stray `viewer.key` generation in `.`, and add password relay integration test in `crates/yukon-viewer/tests/smart_connect.rs`.
-- [ ] 012.5 Update bilingual README and technical docs for password and OpenSSH authentication — refresh `README.md`, `README-PT.md`, `docs/protocol.md`, and `docs/architecture.md` with password and `~/.ssh` workflows and wire format updates.
+- [x] 012.5 Update bilingual README and technical docs for password and OpenSSH authentication — refresh `README.md`, `README-PT.md`, `docs/protocol.md`, and `docs/architecture.md` with password and `~/.ssh` workflows and wire format updates.

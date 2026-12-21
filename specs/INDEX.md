@@ -46,4 +46,4 @@ Gates:
 | 009 | `done` | 005, 007, 008 | [Rendezvous host and viewer integration](009-rendezvous-integration.md) |
 | 010 | `done` | 006, 008, 009 | [Release and cross-compilation](010-cross-compilation.md) |
 | 011 | `done` | 001..010 | [Documentation](011-documentation.md) |
-| 012 | `implementing` | 004, 005, 007, 009 | [Password and OpenSSH key authentication](012-password-and-ssh-auth.md) |
+| 012 | `done` | 004, 005, 007, 009 | [Password and OpenSSH key authentication](012-password-and-ssh-auth.md) |

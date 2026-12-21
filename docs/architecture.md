@@ -22,8 +22,8 @@ All binaries share the workspace release profile (`opt-level = "z"`, `lto = true
 yukon-viewer --ip <host:21118>  ====[ TCP + E2E Handshake + ChaCha20-Poly1305 ]====>  yukon-host --listen 0.0.0.0:21118
 ```
 
-- `yukon-host` listens directly on `--listen <ip:port>`, sets `TCP_NODELAY = true`, and runs `yukon_proto::accept_handshake` against `authorized_keys`.
-- `yukon-viewer` connects directly, completes `yukon_proto::initiate_handshake`, sends `RequestKeyframe`, decodes incoming H.264 packets, and streams normalized input events.
+- `yukon-host` listens directly on `--listen <ip:port>`, sets `TCP_NODELAY = true`, and runs `yukon_proto::accept_handshake_with_policy` using its active `HostAuthPolicy` (host password, ephemeral session password, and/or hot-reloaded `~/.ssh/authorized_keys`).
+- `yukon-viewer` connects directly, inspects `AuthChallenge.auth_methods`, authenticates via `~/.ssh/id_ed25519` (`-i`) or no-echo password prompt (`--password` / `YUKON_PASSWORD`), sends `RequestKeyframe`, decodes incoming H.264 packets, and streams normalized input events.
 
 ### 2. Dual-Mode Host Operation
 
@@ -46,13 +46,13 @@ When `yukon-host` is started with both `--listen <ip:port>` and `--server <rdv:2
 
 ```text
 1. LookupHost(host_id)  --->  LookupResult { endpoints, relay_token }
-2. Race direct TCP + E2E handshake to endpoints with strict 400 ms timeout
-   ├── Success within 400 ms  --->  Direct E2E session
+2. Probe direct TCP + AuthChallenge to endpoints with strict 400 ms timeout
+   ├── Success within 400 ms  --->  Negotiate AuthChallenge (SSH key or password) over direct TCP
    └── Timeout / Refused      --->  Connect to rendezvous, send RelayBind(token),
-                                    run E2E handshake over blind zero-copy relay
+                                    receive AuthChallenge and complete E2E handshake over blind relay
 ```
 
-`yukon-viewer --server <rdv> --list` sends `LookupHost("")`, prints the sorted online host IDs one per line, and exits cleanly.
+Probing `AuthChallenge` before any interactive password prompt ensures the 400 ms direct timeout never races against user input. `yukon-viewer --server <rdv> --list` sends `LookupHost("")`, prints the sorted online host IDs one per line, and exits cleanly.
 
 ## Remote Host Capture, Encoding, and Input Pipeline
 

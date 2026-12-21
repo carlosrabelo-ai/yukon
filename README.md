@@ -6,7 +6,7 @@ Ultra-lightweight native Rust remote desktop suite with direct IP-to-IP streamin
 
 ## Highlights
 
-- Pure-Rust end-to-end encryption using Ed25519 identity keys, ephemeral X25519 key exchange, HKDF-SHA256, and ChaCha20-Poly1305 AEAD
+- Pure-Rust end-to-end encryption using ephemeral X25519 key exchange, HKDF-SHA256, and ChaCha20-Poly1305 AEAD — authenticated via simple host password or existing OpenSSH Ed25519 keys (`~/.ssh`)
 - Direct IP-to-IP operation for LAN and VPN networks with zero external infrastructure
 - Optional stateless rendezvous registry and blind zero-copy TCP relay using in-memory `DashMap`
 - Smart Connect probes direct endpoints with a strict 400 ms timeout before falling back automatically to relay
@@ -64,17 +64,36 @@ make build-windows
 
 ### Direct IP-to-IP Mode
 
-1. Generate the viewer keypair on first run (or start `yukon-viewer` once to print its public key) and append `viewer.pub` to the host's `authorized_keys` file.
-2. Start the host agent on the target machine:
+#### Quick Start with Host Password (Zero Key Files)
+
+1. Start the host agent on the target machine — with no auth flags it generates an ephemeral session password (`xxxx-xxxx`), or you can set a fixed password via `--password`, `--password-file`, or `YUKON_PASSWORD`:
 
 ```bash
 yukon-host --listen 0.0.0.0:21118 --fps 30 --bitrate 2000000
+# Or with a fixed password:
+yukon-host --listen 0.0.0.0:21118 --password "my-lan-secret"
 ```
 
-3. Connect directly from the viewer:
+2. Connect directly from the viewer (prompts securely with echo disabled, or accepts `--password` / `YUKON_PASSWORD`):
 
 ```bash
 yukon-viewer --ip 192.168.1.50:21118
+```
+
+#### Passwordless Access with OpenSSH Keys (`~/.ssh`)
+
+1. Start `yukon-host` with `--ssh-auth` to authorize Ed25519 keys from `~/.ssh/authorized_keys` (hot-reloaded on every connection; combine with `--password` to allow both):
+
+```bash
+yukon-host --listen 0.0.0.0:21118 --ssh-auth
+```
+
+2. Connect from any machine whose `~/.ssh/id_ed25519` (or `-i <path>`) is listed in the host's `authorized_keys`:
+
+```bash
+yukon-viewer --ip 192.168.1.50:21118
+# Or with a specific OpenSSH key:
+yukon-viewer --ip 192.168.1.50:21118 -i ~/.ssh/id_ed25519
 ```
 
 ### Rendezvous and Zero-Copy Relay
@@ -114,13 +133,11 @@ These shortcuts are intercepted locally by `yukon-viewer` and are never forwarde
 
 ## Configuration
 
-Yukon uses zero-config Ed25519 key files stored in the directory passed to `--key-dir` (default: current working directory `.`):
+Yukon supports two end-to-end authentication methods (individually or simultaneously):
 
-- `host.key` / `host.pub` — generated automatically on first run by `yukon-host` (private key permissions set to `0600` on Unix)
-- `viewer.key` / `viewer.pub` — generated automatically on first run by `yukon-viewer` (private key permissions set to `0600` on Unix)
-- `authorized_keys` — one 64-character hex Ed25519 public key per line (blank lines and `#` comments ignored); read by `yukon-host` (`--authorized-keys <file>`) and optionally by `yukon-server` (`--auth-hosts <file>`)
-
-Host authentication is fail-closed: if `authorized_keys` is missing or empty, `yukon-host` rejects every viewer connection.
+- **Host Password** — configured via `--password <secret>`, `--password-file <path>`, or the `YUKON_PASSWORD` environment variable. When no auth flag is provided on `yukon-host`, an ephemeral `xxxx-xxxx` session password is generated automatically on startup (disable with `--no-random-password`). Passwords never cross the wire in plaintext and failed attempts incur a 500 ms responder delay.
+- **OpenSSH Ed25519 Keys (`~/.ssh`)** — pass `--ssh-auth` (uses `~/.ssh/authorized_keys`) or `--authorized-keys <file>` on `yukon-host`. Both standard `ssh-ed25519` lines (non-Ed25519 entries like `ssh-rsa` are skipped cleanly) and legacy 64-char hex keys are supported, and the file is hot-reloaded on every connection without restarting the host. On `yukon-viewer`, `~/.ssh/id_ed25519` is auto-detected (or pass `-i <path>`), including passphrase-protected keys.
+- **Rendezvous Host Allowlist** — `yukon-server --auth-hosts <file>` accepts both `ssh-ed25519` and 64-char hex Ed25519 public keys; `yukon-host` generates `host.key`/`host.pub` (mode `0600` on Unix) only when `--server` or `--key-dir` is used.
 
 ## Project Layout
 

@@ -6,7 +6,7 @@ Suíte nativa e ultraleve de acesso remoto em Rust com streaming direto IP-para-
 
 ## Destaques
 
-- Criptografia ponta a ponta em Rust puro usando chaves de identidade Ed25519, troca efêmera X25519, HKDF-SHA256 e AEAD ChaCha20-Poly1305
+- Criptografia ponta a ponta em Rust puro usando troca efêmera X25519, HKDF-SHA256 e AEAD ChaCha20-Poly1305 — autenticada por senha simples no host ou por chaves OpenSSH Ed25519 existentes (`~/.ssh`)
 - Operação direta IP-para-IP em redes LAN e VPN sem necessidade de infraestrutura externa
 - Servidor opcional de registro sem banco de dados e relay TCP zero-copy cego usando `DashMap` em memória
 - Smart Connect testa endpoints diretos com timeout estrito de 400 ms antes de acionar fallback automático para relay
@@ -64,17 +64,36 @@ make build-windows
 
 ### Modo Direto IP-para-IP
 
-1. Gere o par de chaves do viewer na primeira execução (ou inicie `yukon-viewer` uma vez para exibir sua chave pública) e adicione o conteúdo de `viewer.pub` ao arquivo `authorized_keys` do host.
-2. Inicie o agente host na máquina de destino:
+#### Início Rápido com Senha no Host (Sem Arquivos de Chave)
+
+1. Inicie o agente host na máquina de destino — sem flags de autenticação ele gera automaticamente uma senha temporária de sessão (`xxxx-xxxx`), ou você pode definir uma senha fixa via `--password`, `--password-file` ou `YUKON_PASSWORD`:
 
 ```bash
 yukon-host --listen 0.0.0.0:21118 --fps 30 --bitrate 2000000
+# Ou com uma senha fixa:
+yukon-host --listen 0.0.0.0:21118 --password "minha-senha-lan"
 ```
 
-3. Conecte diretamente a partir do viewer:
+2. Conecte diretamente a partir do viewer (solicita a senha no terminal sem exibir os caracteres, ou aceita `--password` / `YUKON_PASSWORD`):
 
 ```bash
 yukon-viewer --ip 192.168.1.50:21118
+```
+
+#### Acesso Sem Senha com Chaves OpenSSH (`~/.ssh`)
+
+1. Inicie o `yukon-host` com `--ssh-auth` para autorizar chaves Ed25519 de `~/.ssh/authorized_keys` (recarregado automaticamente a cada conexão; combine com `--password` para aceitar ambos):
+
+```bash
+yukon-host --listen 0.0.0.0:21118 --ssh-auth
+```
+
+2. Conecte de qualquer máquina cuja `~/.ssh/id_ed25519` (ou `-i <caminho>`) esteja listada no `authorized_keys` do host:
+
+```bash
+yukon-viewer --ip 192.168.1.50:21118
+# Ou informando uma chave OpenSSH específica:
+yukon-viewer --ip 192.168.1.50:21118 -i ~/.ssh/id_ed25519
 ```
 
 ### Rendezvous e Relay Zero-Copy
@@ -114,13 +133,11 @@ Estes atalhos são interceptados localmente pelo `yukon-viewer` e nunca são enc
 
 ## Configuração
 
-O Yukon utiliza arquivos de chave Ed25519 armazenados no diretório informado em `--key-dir` (padrão: diretório atual `.`):
+O Yukon suporta dois métodos de autenticação ponta a ponta (isoladamente ou ao mesmo tempo):
 
-- `host.key` / `host.pub` — gerados automaticamente na primeira execução do `yukon-host` (chave privada salva com permissão `0600` no Unix)
-- `viewer.key` / `viewer.pub` — gerados automaticamente na primeira execução do `yukon-viewer` (chave privada salva com permissão `0600` no Unix)
-- `authorized_keys` — uma chave pública Ed25519 em hexadecimal (64 caracteres) por linha (linhas em branco e comentários `#` são ignorados); lido pelo `yukon-host` (`--authorized-keys <file>`) e opcionalmente pelo `yukon-server` (`--auth-hosts <file>`)
-
-A autenticação do host opera em modo fail-closed: se `authorized_keys` estiver ausente ou vazio, o `yukon-host` rejeita qualquer tentativa de conexão.
+- **Senha no Host** — configurada via `--password <segredo>`, `--password-file <caminho>` ou variável de ambiente `YUKON_PASSWORD`. Quando nenhuma flag de autenticação é informada no `yukon-host`, uma senha efêmera `xxxx-xxxx` é gerada automaticamente na inicialização (desative com `--no-random-password`). A senha nunca trafega em texto puro pela rede e tentativas inválidas sofrem atraso de 500 ms no host.
+- **Chaves OpenSSH Ed25519 (`~/.ssh`)** — passe `--ssh-auth` (usa `~/.ssh/authorized_keys`) ou `--authorized-keys <arquivo>` no `yukon-host`. Linhas padrão `ssh-ed25519` (entradas não-Ed25519 como `ssh-rsa` são ignoradas sem erro) e chaves legadas em hex de 64 caracteres são suportadas, com recarregamento automático a cada conexão sem precisar reiniciar o host. No `yukon-viewer`, `~/.ssh/id_ed25519` é detectada automaticamente (ou passe `-i <caminho>`), incluindo chaves protegidas por passphrase.
+- **Allowlist de Hosts no Rendezvous** — `yukon-server --auth-hosts <arquivo>` aceita chaves públicas `ssh-ed25519` e hex de 64 caracteres; o `yukon-host` só gera `host.key`/`host.pub` (permissão `0600` no Unix) quando `--server` ou `--key-dir` é utilizado.
 
 ## Estrutura do Projeto
 

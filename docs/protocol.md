@@ -25,8 +25,8 @@ Headers with `magic != 0x52`, an unknown `msg_type`, or `payload_len > 16 MiB` a
 
 | Code | Name | Direction | Description |
 | --- | --- | --- | --- |
-| `0x01` | `AuthChallenge` | Responder → Initiator | 32-byte random nonce + 32-byte ephemeral X25519 public key |
-| `0x02` | `AuthResponse` | Initiator → Responder | 32-byte Ed25519 pubkey + 32-byte ephemeral X25519 pubkey + 64-byte signature |
+| `0x01` | `AuthChallenge` | Responder → Initiator | 32-byte random nonce + 32-byte ephemeral X25519 pubkey + 1-byte `auth_methods` bitmask |
+| `0x02` | `AuthResponse` | Initiator → Responder | Method tag (`0x01` Ed25519 signature or `0x02` X25519+PSK password proof) |
 | `0x10` | `RegisterHost` | Host → Rendezvous | Registers `host_id`, `local_port`, and advertised LAN/VPN endpoints |
 | `0x11` | `LookupHost` | Viewer → Rendezvous | Queries endpoints + relay token for `host_id`, or lists online hosts when empty |
 | `0x12` | `LookupResult` | Rendezvous → Viewer | Discovery flags, optional 16-byte relay token, endpoints, and sorted host list |
@@ -46,8 +46,10 @@ Headers with `magic != 0x52`, an unknown `msg_type`, or `payload_len > 16 MiB` a
 
 Strings are length-prefixed with a `u16` LE byte count followed by UTF-8 bytes. String vectors are prefixed with a `u16` LE item count followed by each length-prefixed string.
 
-- **`AuthChallenge` (`0x01`, 64 bytes)**: `nonce: [u8; 32] || ephemeral_x25519: [u8; 32]`
-- **`AuthResponse` (`0x02`, 128 bytes)**: `ed25519_pub: [u8; 32] || ephemeral_x25519: [u8; 32] || signature: [u8; 64]`
+- **`AuthChallenge` (`0x01`, 65 bytes; legacy 64 bytes accepted)**: `nonce: [u8; 32] || ephemeral_x25519: [u8; 32] || auth_methods: u8` (`0x01 = ED25519`, `0x02 = PASSWORD`, `0x03 = BOTH`; legacy 64-byte challenges default to `0x01`)
+- **`AuthResponse` (`0x02`)**:
+  - Ed25519 (129 bytes; legacy untagged 128 bytes accepted): `[0x01] || ed25519_pub: [u8; 32] || ephemeral_x25519: [u8; 32] || signature: [u8; 64]`
+  - Password (65 bytes): `[0x02] || ephemeral_x25519: [u8; 32] || proof: [u8; 32]`
 - **`RegisterHost` (`0x10`)**: `host_id: String || local_port: u16 LE || endpoints: Vec<String>`
 - **`LookupHost` (`0x11`)**: `host_id: String` (empty string `""` enumerates all online hosts)
 - **`LookupResult` (`0x12`)**:
@@ -63,34 +65,43 @@ Strings are length-prefixed with a `u16` LE byte count followed by UTF-8 bytes. 
 
 ## End-to-End Cryptography
 
-All cryptographic primitives are implemented in pure Rust (`ed25519-dalek`, `x25519-dalek`, `hkdf`, `sha2`, `chacha20poly1305`) with zero OpenSSL dependencies.
+All cryptographic primitives and OpenSSH key parsers are implemented in pure Rust (`ed25519-dalek`, `x25519-dalek`, `hkdf`, `sha2`, `chacha20poly1305`, `ssh-key`) with zero OpenSSL dependencies.
 
-### Identity Keys and Authorization
+### Identity Keys, OpenSSH, and Authorization
 
-- Keypairs (`host.key`/`host.pub` and `viewer.key`/`viewer.pub`) are generated automatically using `OsRng` on first run.
-- Private keys are stored as 64-character lowercase hex strings (32-byte Ed25519 seed) with `0600` permissions on Unix.
-- `authorized_keys` files list one 64-character hex Ed25519 public key per line (empty lines and `#` comments are ignored). Authentication is fail-closed when the allowlist is empty.
+- `authorized_keys` files (e.g., `~/.ssh/authorized_keys` via `--ssh-auth`, or `--authorized-keys <file>` / `--auth-hosts <file>`) accept both standard OpenSSH `ssh-ed25519 <base64> [comment]` lines (including key options; non-Ed25519 algorithms such as `ssh-rsa` or `ecdsa-sha2-*` are skipped cleanly) and legacy 64-character lowercase hex Ed25519 public keys.
+- `yukon-viewer` reads OpenSSH Ed25519 private keys (`~/.ssh/id_ed25519` or `-i <path>`), including passphrase-encrypted keys decrypted in pure Rust.
+- Legacy `host.key`/`host.pub` files (`0600` on Unix) are generated only when `yukon-host` is configured with `--server` (rendezvous) or `--key-dir`.
 
-### Authenticated X25519 + Ed25519 Handshake
+### Dual-Method Authenticated Handshake
+
+1. Responder generates `nonce <- OsRng (32B)` and ephemeral `(sk_r, pk_r)` and sends `AuthChallenge(nonce, pk_r, auth_methods)`.
+2. Initiator chooses an advertised method (`0x01` Ed25519 or `0x02` Password), generates ephemeral `(sk_i, pk_i)`, and replies with `AuthResponse`:
+
+#### Method `0x01` — OpenSSH / Ed25519 Key
 
 ```text
-Responder (Host or Auth Rendezvous)         Initiator (Viewer or Host)
------------------------------------         --------------------------
-nonce <- OsRng (32B)
-(sk_r, pk_r) <- X25519 ephemeral
-        ------- AuthChallenge(nonce, pk_r) ------->
-                                            (sk_i, pk_i) <- X25519 ephemeral
-                                            transcript = "yukon-v1" || nonce || pk_r || pk_i
-                                            sig = Ed25519.Sign(id_sk, transcript)
-        <------ AuthResponse(id_pk, pk_i, sig) ----
-Verify id_pk in authorized_keys
-Verify Ed25519.VerifyStrict(id_pk, transcript, sig)
-shared = X25519(sk_r, pk_i)                 shared = X25519(sk_i, pk_r)
-(k_r2i, k_i2r) = HKDF-SHA256(salt=nonce, ikm=shared, info="r2i" / "i2r")
+transcript = b"yukon-v1" (8B) || nonce (32B) || pk_r (32B) || pk_i (32B)   [104 bytes]
+sig        = Ed25519.Sign(id_sk, transcript)
+shared     = X25519(sk, pk_peer)
+(k_r2i, k_i2r) = HKDF-SHA256(salt=nonce, ikm=shared, info=b"r2i" / b"i2r")
 ```
 
-- The signed transcript is fixed at 104 bytes: `b"yukon-v1" (8B) || nonce (32B) || pk_r (32B) || pk_i (32B)`.
-- Directional 32-byte session keys (`r2i` for Responder → Initiator, `i2r` for Initiator → Responder) are derived via `HKDF-SHA256`.
+Responder checks `id_pk` against the live `authorized_keys` set (reloaded per connection) and verifies `sig` with `verify_strict`.
+
+#### Method `0x02` — Host Password (X25519 + PSK)
+
+```text
+psk        = SHA256(b"yukon-psk-v1" || password_utf8)
+shared     = X25519(sk, pk_peer)
+ikm        = shared (32B) || psk (32B)                                     [64 bytes]
+transcript = b"yukon-v2" (8B) || [0x02] || nonce (32B) || pk_r (32B) || pk_i (32B)  [105 bytes]
+proof      = HKDF-SHA256(salt=nonce, ikm=ikm, info=b"proof" || transcript) [32 bytes]
+(k_r2i, k_i2r) = HKDF-SHA256(salt=nonce, ikm=ikm, info=b"r2i" / b"i2r")
+```
+
+- Passwords never travel in plaintext over the wire; ephemeral X25519 ensures forward secrecy for every session.
+- Responder verifies `proof` in constant time and sleeps `500ms` before rejecting invalid attempts to throttle brute-force guessing.
 
 ### AEAD Stream Framing
 
