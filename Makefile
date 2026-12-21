@@ -2,7 +2,7 @@ MAKEFLAGS += --no-print-directory
 
 .DEFAULT_GOAL := help
 
-.PHONY: build build-musl build-windows clean help quality release test
+.PHONY: build build-musl build-windows clean help quality release smoke test
 
 help: ## Show available targets
 	@echo "yukon - Available targets"
@@ -22,6 +22,9 @@ build-windows: ## Cross-compile release binaries for x86_64-pc-windows-gnu
 
 release: ## Build workspace (release, size-optimized)
 	@RELEASE=1 ./.make/build.sh
+
+smoke: ## Run end-to-end smoke test against release binaries
+	@./.make/smoke.sh
 
 test: ## Run workspace tests
 	@./.make/test.sh
