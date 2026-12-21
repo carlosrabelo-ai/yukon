@@ -17,7 +17,7 @@ Task boxes live in the spec file, not here.
 
 ## Order
 
-`000` → `001` → `002` → `003` → `004` → `005` → `006` → `007` → `008` → `009` → `010` → `011`.
+`000` → `001` → `002` → `003` → `004` → `005` → `006` → `007` → `008` → `009` → `010` → `011` → `012`.
 
 Gates:
 
@@ -28,6 +28,7 @@ Gates:
 - `008` and `009` add `yukon-server` (registration, lookup, zero-copy relay) and wire dual-mode host networking + viewer Smart Connect (400ms direct timeout → relay fallback, `--list`).
 - `010` validates release builds, cross-compilation (`musl`, Windows MinGW), and an end-to-end smoke test.
 - `011` is the final documentation spec; full bilingual `README.md` / `README-PT.md` depth and `docs/` guides wait until all code and tests (`001`..`010`) are `done`.
+- `012` adds dual end-to-end authentication: simple host passwords (including zero-config ephemeral session passwords) alongside standard OpenSSH Ed25519 keys (`~/.ssh/id_ed25519` and `~/.ssh/authorized_keys`).
 
 ## Specs
 
@@ -45,3 +46,4 @@ Gates:
 | 009 | `done` | 005, 007, 008 | [Rendezvous host and viewer integration](009-rendezvous-integration.md) |
 | 010 | `done` | 006, 008, 009 | [Release and cross-compilation](010-cross-compilation.md) |
 | 011 | `done` | 001..010 | [Documentation](011-documentation.md) |
+| 012 | `implementing` | 004, 005, 007, 009 | [Password and OpenSSH key authentication](012-password-and-ssh-auth.md) |

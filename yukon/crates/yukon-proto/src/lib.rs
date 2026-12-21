@@ -14,8 +14,8 @@ pub use error::ProtoError;
 pub use frame::{FrameHeader, HEADER_LEN, MAX_PAYLOAD_LEN, PROTOCOL_MAGIC};
 pub use handshake::{accept_handshake, complete_initiator_handshake, initiate_handshake};
 pub use keys::{
-    decode_hex_32, encode_hex, load_authorized_keys, load_or_generate_keypair, SigningKey,
-    VerifyingKey,
+    decode_hex_32, default_ssh_dir, encode_hex, generate_session_password, load_authorized_keys,
+    load_or_generate_keypair, load_ssh_private_key, SigningKey, VerifyingKey,
 };
 pub use packet::PacketType;
 pub use payload::{

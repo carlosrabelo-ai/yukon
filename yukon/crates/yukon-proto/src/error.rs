@@ -16,9 +16,11 @@ pub enum ProtoError {
     InvalidPayload(&'static str),
     /// Key or `authorized_keys` file could not be parsed.
     InvalidKeyFile(&'static str),
+    /// Encrypted OpenSSH private key requires a passphrase to decrypt.
+    PassphraseRequired,
     /// Peer Ed25519 public key is not present in the authorized set.
     UnauthorizedPeer,
-    /// Peer Ed25519 signature verification failed.
+    /// Peer authentication failed (invalid signature, password, or key passphrase).
     AuthenticationFailed,
     /// Received a different packet type than expected by the protocol state.
     UnexpectedPacket {
@@ -43,8 +45,11 @@ impl fmt::Display for ProtoError {
             Self::PayloadTooLarge(len) => write!(f, "payload length exceeds limit: {len} bytes"),
             Self::InvalidPayload(reason) => write!(f, "invalid payload: {reason}"),
             Self::InvalidKeyFile(reason) => write!(f, "invalid key file: {reason}"),
+            Self::PassphraseRequired => {
+                write!(f, "SSH private key is encrypted and requires a passphrase")
+            }
             Self::UnauthorizedPeer => write!(f, "peer public key is not authorized"),
-            Self::AuthenticationFailed => write!(f, "peer signature authentication failed"),
+            Self::AuthenticationFailed => write!(f, "peer authentication failed"),
             Self::UnexpectedPacket { expected, actual } => {
                 write!(f, "unexpected packet {actual:?} (expected {expected:?})")
             }
