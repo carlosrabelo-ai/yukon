@@ -55,5 +55,5 @@ Check a box only in the change that implements that task. One change implements 
 
 - [x] 001.1 Bootstrap root files — create `LICENSE`, `.gitignore`, `README.md` stub, and `README-PT.md` stub at repository root.
 - [x] 001.2 Create Cargo workspace — create `yukon/Cargo.toml` with `resolver = "2"`, 4 workspace members, and `[profile.release]`.
-- [ ] 001.3 Scaffold `proto` crate — create `yukon/crates/proto/Cargo.toml` and `src/lib.rs` exporting `PROTOCOL_MAGIC = 0x52`, verified by `cargo check -p proto`.
+- [x] 001.3 Scaffold `proto` crate — create `yukon/crates/proto/Cargo.toml` and `src/lib.rs` exporting `PROTOCOL_MAGIC = 0x52`, verified by `cargo check -p proto`.
 - [ ] 001.4 Scaffold binary skeletons — create `Cargo.toml` and `src/main.rs` for `rendezvous-server`, `remote-host`, and `remote-viewer` with `--help` support, verified by `cargo check --workspace` and running `--help` on each binary.
