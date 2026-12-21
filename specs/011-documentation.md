@@ -1,6 +1,6 @@
 # 011 — Documentation
 
-- Status: `specified`
+- Status: `implementing`
 - Depends on: `001`, `002`, `003`, `004`, `005`, `006`, `007`, `008`, `009`, `010`
 
 ## Goal
@@ -41,5 +41,5 @@ From [000-constitution.md](000-constitution.md):
 
 Check a box only in the change that implements that task. One change implements one task and stops. Set this spec to `done` in [INDEX.md](INDEX.md) only when every box is checked. Prefer one git commit per task.
 
-- [ ] 011.1 Expand `README.md` and `README-PT.md` — add full highlights, build/cross-compile commands, 3-binary usage examples, shortcuts, and development commands in both languages.
+- [x] 011.1 Expand `README.md` and `README-PT.md` — add full highlights, build/cross-compile commands, 3-binary usage examples, shortcuts, and development commands in both languages.
 - [ ] 011.2 Add `docs/protocol.md` and `docs/architecture.md` — document wire framing, E2E crypto handshake, Smart Connect, and platform trait architecture.
