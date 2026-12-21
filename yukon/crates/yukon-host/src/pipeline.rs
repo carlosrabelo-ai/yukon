@@ -43,11 +43,12 @@ pub async fn run_capture_loop(
     state: Arc<HostState>,
     fps: u32,
     keyframe_flag: Arc<AtomicBool>,
-    mut capturer: Box<dyn ScreenCapturer>,
-    mut encoder: Box<dyn VideoEncoder>,
+    capturer: Box<dyn ScreenCapturer>,
+    encoder: Box<dyn VideoEncoder>,
 ) {
     let frame_interval = Duration::from_secs_f64(1.0 / f64::from(fps.max(1)));
     let origin = Instant::now();
+    let mut worker_pair = Some((capturer, encoder));
 
     loop {
         if state.active_viewer_count() == 0 {
@@ -56,40 +57,65 @@ pub async fn run_capture_loop(
             continue;
         }
 
+        let Some((mut cap, mut enc)) = worker_pair.take() else {
+            break;
+        };
+
         let tick_start = Instant::now();
-        match capturer.capture_frame() {
-            Ok(Some(frame)) => {
-                let force_keyframe = keyframe_flag.swap(false, Ordering::SeqCst);
-                match encoder.encode(&frame, force_keyframe) {
-                    Ok(encoded) => {
-                        let timestamp_us = (origin.elapsed().as_micros() & 0xFFFF_FFFF) as u32;
-                        let packet = match encoded {
-                            EncodedPacket::Keyframe(data) => VideoFramePacket {
-                                is_keyframe: true,
-                                timestamp_us,
-                                data,
-                            },
-                            EncodedPacket::Delta(data) => VideoFramePacket {
-                                is_keyframe: false,
-                                timestamp_us,
-                                data,
-                            },
-                        };
-                        let _ = state.video_tx.send(packet);
-                    }
-                    Err(err) => {
-                        eprintln!("yukon-host: encode error: {err}");
+        let kf_flag = Arc::clone(&keyframe_flag);
+        let joined = tokio::task::spawn_blocking(move || {
+            let step = match cap.capture_frame() {
+                Ok(Some(frame)) => {
+                    let force_keyframe = kf_flag.swap(false, Ordering::SeqCst);
+                    match enc.encode(&frame, force_keyframe) {
+                        Ok(encoded) => Ok(Some(encoded)),
+                        Err(err) => Err(err),
                     }
                 }
+                Ok(None) => Ok(None),
+                Err(err) => Err(err),
+            };
+            (cap, enc, step)
+        })
+        .await;
+
+        let Ok((cap, enc, step)) = joined else {
+            break;
+        };
+        worker_pair = Some((cap, enc));
+
+        let mut produced_frame = false;
+        match step {
+            Ok(Some(encoded)) => {
+                produced_frame = true;
+                let timestamp_us = (origin.elapsed().as_micros() & 0xFFFF_FFFF) as u32;
+                let packet = match encoded {
+                    EncodedPacket::Keyframe(data) => VideoFramePacket {
+                        is_keyframe: true,
+                        timestamp_us,
+                        data,
+                    },
+                    EncodedPacket::Delta(data) => VideoFramePacket {
+                        is_keyframe: false,
+                        timestamp_us,
+                        data,
+                    },
+                };
+                let _ = state.video_tx.send(packet);
             }
             Ok(None) => {}
             Err(err) => {
-                eprintln!("yukon-host: capture error: {err}");
+                eprintln!("yukon-host: {err}");
             }
         }
 
+        let target_wait = if produced_frame {
+            frame_interval
+        } else {
+            frame_interval.min(Duration::from_millis(10))
+        };
         let elapsed = tick_start.elapsed();
-        if let Some(remaining) = frame_interval.checked_sub(elapsed) {
+        if let Some(remaining) = target_wait.checked_sub(elapsed) {
             tokio::select! {
                 _ = tokio::time::sleep(remaining) => {}
                 _ = state.viewer_notify.notified() => {}

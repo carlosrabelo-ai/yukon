@@ -7,9 +7,7 @@ use tokio::net::TcpListener;
 use yukon_host::config::{load_identity, parse_args, CliAction, USAGE};
 use yukon_host::net::{run_direct_listener, HostState, ViewerCommand};
 use yukon_host::pipeline::{run_capture_loop, run_input_loop};
-use yukon_host::platform::{
-    create_default_capturer, create_default_encoder, create_default_input_injector,
-};
+use yukon_host::platform::{create_default_desktop_backends, create_default_encoder};
 use yukon_host::rendezvous::run_rendezvous_loop;
 use yukon_proto::encode_hex;
 
@@ -97,8 +95,16 @@ async fn main() -> ExitCode {
                 ));
             }
 
+            let shutdown_notify = Arc::new(tokio::sync::Notify::new());
+            let (capturer_res, injector_res) = create_default_desktop_backends(
+                config.fps,
+                config.reselect,
+                Arc::clone(&shutdown_notify),
+            )
+            .await;
+
             match (
-                create_default_capturer(),
+                capturer_res,
                 create_default_encoder(config.fps, config.bitrate),
             ) {
                 (Ok(capturer), Ok(encoder)) => {
@@ -117,7 +123,7 @@ async fn main() -> ExitCode {
                 }
             }
 
-            match create_default_input_injector() {
+            match injector_res {
                 Ok(injector) => {
                     tokio::spawn(run_input_loop(cmd_rx, injector, Arc::clone(&keyframe_flag)));
                 }
@@ -143,6 +149,7 @@ async fn main() -> ExitCode {
                         return ExitCode::FAILURE;
                     }
                 }
+                _ = shutdown_notify.notified() => {}
                 _ = tokio::signal::ctrl_c() => {
                     eprintln!("yukon-host: shutting down");
                 }

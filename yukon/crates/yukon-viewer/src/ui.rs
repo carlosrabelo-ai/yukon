@@ -84,8 +84,10 @@ pub fn blit_rgba_to_xrgb(
 struct ViewerApp {
     title: String,
     input_tx: UnboundedSender<OutgoingInput>,
-    window: Option<Arc<Window>>,
+    // Drop `surface` before `_context` and `window`.
     surface: Option<Surface<Arc<Window>, Arc<Window>>>,
+    _context: Option<Context<Arc<Window>>>,
+    window: Option<Arc<Window>>,
     latest_frame: Option<DecodedFrame>,
     video_rect: VideoRect,
     modifiers: ModifierFlags,
@@ -97,8 +99,9 @@ impl ViewerApp {
         Self {
             title,
             input_tx,
-            window: None,
             surface: None,
+            _context: None,
+            window: None,
             latest_frame: None,
             video_rect: VideoRect {
                 x: 0.0,
@@ -166,11 +169,19 @@ impl ApplicationHandler<ViewerEvent> for ViewerApp {
             }
         };
 
-        let surface = Context::new(Arc::clone(&window))
-            .and_then(|ctx| Surface::new(&ctx, Arc::clone(&window)));
-        match surface {
+        let ctx = match Context::new(Arc::clone(&window)) {
+            Ok(c) => c,
+            Err(err) => {
+                eprintln!("yukon-viewer: failed to create framebuffer context: {err}");
+                event_loop.exit();
+                return;
+            }
+        };
+        match Surface::new(&ctx, Arc::clone(&window)) {
             Ok(s) => {
+                window.request_redraw();
                 self.surface = Some(s);
+                self._context = Some(ctx);
                 self.window = Some(window);
             }
             Err(err) => {

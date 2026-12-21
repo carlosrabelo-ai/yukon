@@ -17,7 +17,7 @@ Task boxes live in the spec file, not here.
 
 ## Order
 
-`000` → `001` → `002` → `003` → `004` → `005` → `006` → `007` → `008` → `009` → `010` → `011` → `012`.
+`000` → `001` → `002` → `003` → `004` → `005` → `006` → `007` → `008` → `009` → `010` → `011` → `012` → `013`.
 
 Gates:
 
@@ -29,6 +29,7 @@ Gates:
 - `010` validates release builds, cross-compilation (`musl`, Windows MinGW), and an end-to-end smoke test.
 - `011` is the final documentation spec; full bilingual `README.md` / `README-PT.md` depth and `docs/` guides wait until all code and tests (`001`..`010`) are `done`.
 - `012` adds dual end-to-end authentication: simple host passwords (including zero-config ephemeral session passwords) alongside standard OpenSSH Ed25519 keys (`~/.ssh/id_ed25519` and `~/.ssh/authorized_keys`).
+- `013` adds interactive Wayland PipeWire capture, zero-prompt Linux DRM/KMS capture for privileged services, cross-platform multi-monitor selection, managed/classroom mode with administrator password protection, an embedded local Web Control Panel, and Linux `systemd` / Windows Service packaging.
 
 ## Specs
 
@@ -47,3 +48,4 @@ Gates:
 | 010 | `done` | 006, 008, 009 | [Release and cross-compilation](010-cross-compilation.md) |
 | 011 | `done` | 001..010 | [Documentation](011-documentation.md) |
 | 012 | `done` | 004, 005, 007, 009 | [Password and OpenSSH key authentication](012-password-and-ssh-auth.md) |
+| 013 | `draft` | 005, 006, 007, 012 | [Managed host mode, Wayland/DRM capture, and local control panel](013-managed-host-and-control-panel.md) |

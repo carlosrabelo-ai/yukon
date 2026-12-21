@@ -10,8 +10,10 @@ yukon-proto = { path = "../yukon-proto" }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+futures-lite = "2"
 libc = "0.2"
 x11rb = { version = "0.13", features = ["shm", "xtest"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.58", features = [

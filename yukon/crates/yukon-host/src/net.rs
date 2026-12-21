@@ -111,10 +111,11 @@ pub async fn handle_viewer_session(
     configure_socket(&stream)?;
     let (encrypted, _peer_identity) =
         accept_handshake_with_policy(stream, &state.auth_policy, state.auth_failure_delay).await?;
+    // Subscribe BEFORE waking the capture loop so the initial keyframe is never missed.
+    let mut video_rx = state.video_tx.subscribe();
     let _guard = ActiveViewerGuard::acquire(&state);
 
     let (mut reader, mut writer) = encrypted.split_with(TcpStream::into_split);
-    let mut video_rx = state.video_tx.subscribe();
 
     loop {
         tokio::select! {

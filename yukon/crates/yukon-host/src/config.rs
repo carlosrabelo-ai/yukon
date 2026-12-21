@@ -15,7 +15,7 @@ pub const USAGE: &str = "\
 yukon-host - Yukon remote desktop host agent
 
 USAGE:
-    yukon-host --listen <ip:port> [--server <ip:port> --id <host_id>] [--password <secret> | --password-file <path>] [--ssh-auth] [--authorized-keys <file>] [--no-random-password] [--fps <u32>] [--bitrate <u32>] [--key-dir <dir>]
+    yukon-host --listen <ip:port> [--server <ip:port> --id <host_id>] [--password <secret> | --password-file <path>] [--ssh-auth] [--authorized-keys <file>] [--no-random-password] [--reselect] [--fps <u32>] [--bitrate <u32>] [--key-dir <dir>]
 
 OPTIONS:
     --listen <ip:port>          Local address for direct viewer connections (required)
@@ -26,6 +26,7 @@ OPTIONS:
     --ssh-auth                  Enable OpenSSH key auth using ~/.ssh/authorized_keys (hot-reloaded)
     --authorized-keys <file>    Path to authorized_keys file (OpenSSH ssh-ed25519 or hex, hot-reloaded)
     --no-random-password        Disable automatic ephemeral session password when no auth is set
+    --reselect                  Force Wayland screen/input sharing dialog (clears saved portal token)
     --fps <u32>                 Target frames per second (default: 30)
     --bitrate <u32>             Target video bitrate in bps (default: 2000000)
     --key-dir <dir>             Directory for host.key / host.pub (used with --server or legacy keys)
@@ -50,6 +51,7 @@ pub struct HostConfig {
     pub ssh_auth: bool,
     pub authorized_keys_override: Option<PathBuf>,
     pub no_random_password: bool,
+    pub reselect: bool,
     pub fps: u32,
     pub bitrate: u32,
     pub key_dir: Option<PathBuf>,
@@ -92,6 +94,7 @@ where
     let mut ssh_auth = false;
     let mut authorized_keys_override: Option<PathBuf> = None;
     let mut no_random_password = false;
+    let mut reselect = false;
     let mut fps: u32 = DEFAULT_FPS;
     let mut bitrate: u32 = DEFAULT_BITRATE;
     let mut key_dir: Option<PathBuf> = None;
@@ -140,6 +143,9 @@ where
             }
             "--no-random-password" => {
                 no_random_password = true;
+            }
+            "--reselect" => {
+                reselect = true;
             }
             "--fps" => {
                 let val = next_value(&items, &mut i, "--fps")?;
@@ -194,6 +200,7 @@ where
         ssh_auth,
         authorized_keys_override,
         no_random_password,
+        reselect,
         fps,
         bitrate,
         key_dir,
@@ -324,6 +331,7 @@ mod tests {
         assert_eq!(cfg.key_dir, None);
         assert!(!cfg.ssh_auth);
         assert!(!cfg.no_random_password);
+        assert!(!cfg.reselect);
 
         let action = parse_args([
             "--listen",
@@ -337,6 +345,7 @@ mod tests {
             "--password",
             "s3cr3t",
             "--ssh-auth",
+            "--reselect",
         ])
         .unwrap();
         let CliAction::Run(cfg) = action else {
@@ -347,6 +356,7 @@ mod tests {
         assert_eq!(cfg.key_dir, Some(PathBuf::from("/tmp/yukon-keys")));
         assert_eq!(cfg.password.as_deref(), Some("s3cr3t"));
         assert!(cfg.ssh_auth);
+        assert!(cfg.reselect);
     }
 
     #[test]

@@ -3,6 +3,8 @@ use std::fmt;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod openh264_enc;
+#[cfg(target_os = "linux")]
+pub mod wayland;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
@@ -113,5 +115,45 @@ pub fn create_default_input_injector() -> Result<Box<dyn InputInjector>, HostErr
         Err(HostError::Input(
             "unsupported target OS for input injection".into(),
         ))
+    }
+}
+
+/// Instantiates desktop screen capture and input injection together.
+///
+/// On Linux Wayland sessions, this opens a single unified `xdg-desktop-portal`
+/// RemoteDesktop + ScreenCast session so screen capture and input injection share
+/// one user authorization prompt.
+pub async fn create_default_desktop_backends(
+    fps: u32,
+    reselect: bool,
+    shutdown_notify: std::sync::Arc<tokio::sync::Notify>,
+) -> (
+    Result<Box<dyn ScreenCapturer>, HostError>,
+    Result<Box<dyn InputInjector>, HostError>,
+) {
+    #[cfg(target_os = "linux")]
+    {
+        if wayland::is_wayland_session() {
+            return match wayland::create_wayland_backends(fps, reselect, shutdown_notify).await {
+                Ok((capturer, Some(injector))) => (Ok(capturer), Ok(injector)),
+                Ok((capturer, None)) => (Ok(capturer), linux::create_input_injector()),
+                Err(err) => (Err(err), linux::create_input_injector()),
+            };
+        }
+        let capturer = linux::X11ShmCapturer::new().map(|c| Box::new(c) as Box<dyn ScreenCapturer>);
+        let injector = linux::create_input_injector();
+        (capturer, injector)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = (fps, reselect, shutdown_notify);
+        let capturer = windows::DxgiCapturer::new().map(|c| Box::new(c) as Box<dyn ScreenCapturer>);
+        let injector = Ok(Box::new(windows::Win32InputInjector::new()) as Box<dyn InputInjector>);
+        (capturer, injector)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (fps, reselect, shutdown_notify);
+        (create_default_capturer(), create_default_input_injector())
     }
 }
