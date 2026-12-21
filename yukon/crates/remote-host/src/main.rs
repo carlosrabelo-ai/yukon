@@ -10,6 +10,7 @@ use remote_host::pipeline::{run_capture_loop, run_input_loop};
 use remote_host::platform::{
     create_default_capturer, create_default_encoder, create_default_input_injector,
 };
+use remote_host::rendezvous::run_rendezvous_loop;
 use tokio::net::TcpListener;
 
 #[tokio::main]
@@ -56,6 +57,20 @@ async fn main() -> ExitCode {
 
             let (state, mut cmd_rx) = HostState::new(identity.authorized_keys);
             let keyframe_flag = Arc::new(AtomicBool::new(true));
+
+            if let Some(rdv_cfg) = config.rendezvous.clone() {
+                let actual_listen = listener.local_addr().unwrap_or(config.listen);
+                println!(
+                    "remote-host registering on rendezvous {} as '{}'",
+                    rdv_cfg.server, rdv_cfg.host_id
+                );
+                tokio::spawn(run_rendezvous_loop(
+                    rdv_cfg,
+                    actual_listen,
+                    identity.signing_key.clone(),
+                    Arc::clone(&state),
+                ));
+            }
 
             match (
                 create_default_capturer(),

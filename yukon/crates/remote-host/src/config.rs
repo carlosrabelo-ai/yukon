@@ -11,10 +11,12 @@ pub const USAGE: &str = "\
 remote-host - Yukon remote desktop host agent
 
 USAGE:
-    remote-host --listen <ip:port> [--fps <u32>] [--bitrate <u32>] [--key-dir <dir>] [--authorized-keys <file>]
+    remote-host --listen <ip:port> [--server <ip:port> --id <host_id>] [--fps <u32>] [--bitrate <u32>] [--key-dir <dir>] [--authorized-keys <file>]
 
 OPTIONS:
     --listen <ip:port>          Local address for direct viewer connections (required)
+    --server <ip:port>          Optional rendezvous server address (requires --id)
+    --id <host_id>              Optional host identifier for rendezvous registration (requires --server)
     --fps <u32>                 Target frames per second (default: 30)
     --bitrate <u32>             Target video bitrate in bps (default: 2000000)
     --key-dir <dir>             Directory for host.key / host.pub (default: .)
@@ -23,10 +25,18 @@ OPTIONS:
     -V, --version               Print version information
 ";
 
-/// Parsed direct-mode configuration for `remote-host`.
+/// Optional outbound rendezvous registration configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RendezvousConfig {
+    pub server: SocketAddr,
+    pub host_id: String,
+}
+
+/// Parsed direct-mode (and optional rendezvous) configuration for `remote-host`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostConfig {
     pub listen: SocketAddr,
+    pub rendezvous: Option<RendezvousConfig>,
     pub fps: u32,
     pub bitrate: u32,
     pub key_dir: PathBuf,
@@ -62,6 +72,8 @@ where
     }
 
     let mut listen: Option<SocketAddr> = None;
+    let mut server: Option<SocketAddr> = None;
+    let mut host_id: Option<String> = None;
     let mut fps: u32 = DEFAULT_FPS;
     let mut bitrate: u32 = DEFAULT_BITRATE;
     let mut key_dir = PathBuf::from(".");
@@ -76,6 +88,20 @@ where
                     val.parse::<SocketAddr>()
                         .map_err(|e| format!("invalid --listen address '{val}': {e}"))?,
                 );
+            }
+            "--server" => {
+                let val = next_value(&items, &mut i, "--server")?;
+                server = Some(
+                    val.parse::<SocketAddr>()
+                        .map_err(|e| format!("invalid --server address '{val}': {e}"))?,
+                );
+            }
+            "--id" => {
+                let val = next_value(&items, &mut i, "--id")?;
+                if val.trim().is_empty() {
+                    return Err("--id must not be empty".to_owned());
+                }
+                host_id = Some(val.to_owned());
             }
             "--fps" => {
                 let val = next_value(&items, &mut i, "--fps")?;
@@ -111,11 +137,22 @@ where
     }
 
     let listen = listen.ok_or_else(|| "missing required option --listen <ip:port>".to_owned())?;
+    let rendezvous = match (server, host_id) {
+        (Some(server), Some(host_id)) => Some(RendezvousConfig { server, host_id }),
+        (None, None) => None,
+        (Some(_), None) => {
+            return Err("--server requires --id <host_id>".to_owned());
+        }
+        (None, Some(_)) => {
+            return Err("--id requires --server <ip:port>".to_owned());
+        }
+    };
     let authorized_keys_path =
         authorized_keys_override.unwrap_or_else(|| key_dir.join("authorized_keys"));
 
     Ok(CliAction::Run(HostConfig {
         listen,
+        rendezvous,
         fps,
         bitrate,
         key_dir,
@@ -206,6 +243,39 @@ mod tests {
         assert!(parse_args(["--fps", "30"]).is_err());
         assert!(parse_args(["--listen", "127.0.0.1:21118", "--fps", "0"]).is_err());
         assert!(parse_args(["--listen", "127.0.0.1:21118", "--bitrate", "0"]).is_err());
+    }
+
+    #[test]
+    fn test_parse_rendezvous_pair_and_reject_partial_flags() {
+        let CliAction::Run(cfg) = parse_args([
+            "--listen",
+            "0.0.0.0:21118",
+            "--server",
+            "127.0.0.1:21116",
+            "--id",
+            "work-pc",
+        ])
+        .unwrap() else {
+            panic!("expected Run action");
+        };
+        let rdv = cfg.rendezvous.expect("expected rendezvous config");
+        assert_eq!(rdv.server, "127.0.0.1:21116".parse().unwrap());
+        assert_eq!(rdv.host_id, "work-pc");
+
+        // Providing only one of --server or --id must fail.
+        assert!(
+            parse_args(["--listen", "127.0.0.1:21118", "--server", "127.0.0.1:21116"]).is_err()
+        );
+        assert!(parse_args(["--listen", "127.0.0.1:21118", "--id", "work-pc"]).is_err());
+        assert!(parse_args([
+            "--listen",
+            "127.0.0.1:21118",
+            "--server",
+            "127.0.0.1:21116",
+            "--id",
+            "   ",
+        ])
+        .is_err());
     }
 
     #[test]
