@@ -46,19 +46,44 @@ async fn main() -> ExitCode {
                 }
             };
 
-            println!(
-                "yukon-host listening on {} (fps={}, bitrate={}, pub={}, authorized_keys={})",
-                config.listen,
-                config.fps,
-                config.bitrate,
-                encode_hex(identity.signing_key.verifying_key().as_bytes()),
-                identity.authorized_keys.len()
-            );
+            let auth_summary = match (
+                identity.auth_policy.password.is_some(),
+                identity.auth_policy.authorized_keys.is_some(),
+            ) {
+                (true, true) => "password+ssh-keys",
+                (true, false) => "password",
+                (false, true) => "ssh-keys",
+                (false, false) => "none",
+            };
 
-            let (state, mut cmd_rx) = HostState::new(identity.authorized_keys);
+            if let Some(key) = &identity.signing_key {
+                println!(
+                    "yukon-host listening on {} (fps={}, bitrate={}, auth={}, pub={})",
+                    config.listen,
+                    config.fps,
+                    config.bitrate,
+                    auth_summary,
+                    encode_hex(key.verifying_key().as_bytes()),
+                );
+            } else {
+                println!(
+                    "yukon-host listening on {} (fps={}, bitrate={}, auth={})",
+                    config.listen, config.fps, config.bitrate, auth_summary,
+                );
+            }
+
+            if let Some(pw) = &identity.generated_password {
+                println!("yukon-host session password: {pw}");
+            }
+
+            let (state, mut cmd_rx) = HostState::with_policy(identity.auth_policy);
             let keyframe_flag = Arc::new(AtomicBool::new(true));
 
             if let Some(rdv_cfg) = config.rendezvous.clone() {
+                let Some(signing_key) = identity.signing_key.clone() else {
+                    eprintln!("yukon-host: missing host signing key for rendezvous registration");
+                    return ExitCode::FAILURE;
+                };
                 let actual_listen = listener.local_addr().unwrap_or(config.listen);
                 println!(
                     "yukon-host registering on rendezvous {} as '{}'",
@@ -67,7 +92,7 @@ async fn main() -> ExitCode {
                 tokio::spawn(run_rendezvous_loop(
                     rdv_cfg,
                     actual_listen,
-                    identity.signing_key.clone(),
+                    signing_key,
                     Arc::clone(&state),
                 ));
             }

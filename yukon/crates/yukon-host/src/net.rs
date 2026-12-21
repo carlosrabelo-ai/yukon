@@ -2,12 +2,13 @@ use std::collections::HashSet;
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{broadcast, mpsc, Notify};
 use yukon_proto::{
-    accept_handshake, configure_socket, KeyEvent, MouseButton, MouseMove, MouseScroll, PacketType,
-    ProtoError,
+    accept_handshake_with_policy, configure_socket, HostAuthPolicy, KeyEvent, MouseButton,
+    MouseMove, MouseScroll, PacketType, ProtoError, DEFAULT_AUTH_FAILURE_DELAY,
 };
 
 /// Encoded video packet fanned out from the capture/encode pipeline to all authenticated viewers.
@@ -30,7 +31,8 @@ pub enum ViewerCommand {
 
 /// Shared runtime state connecting network sessions with the capture/input pipeline.
 pub struct HostState {
-    pub authorized_keys: Arc<HashSet<[u8; 32]>>,
+    pub auth_policy: Arc<HostAuthPolicy>,
+    pub auth_failure_delay: Duration,
     pub active_viewers: Arc<AtomicUsize>,
     pub viewer_notify: Arc<Notify>,
     pub video_tx: broadcast::Sender<VideoFramePacket>,
@@ -38,13 +40,29 @@ pub struct HostState {
 }
 
 impl HostState {
-    /// Creates a new shared host state and returns `(state, cmd_rx)` for the pipeline consumer.
+    /// Creates a new shared host state authorizing the given in-memory Ed25519 keys.
     #[must_use]
     pub fn new(authorized_keys: HashSet<[u8; 32]>) -> (Arc<Self>, mpsc::Receiver<ViewerCommand>) {
+        Self::with_policy(HostAuthPolicy::keys_only(authorized_keys))
+    }
+
+    /// Creates a new shared host state using a dual-method [`HostAuthPolicy`] and default failure delay.
+    #[must_use]
+    pub fn with_policy(auth_policy: HostAuthPolicy) -> (Arc<Self>, mpsc::Receiver<ViewerCommand>) {
+        Self::with_policy_and_delay(auth_policy, DEFAULT_AUTH_FAILURE_DELAY)
+    }
+
+    /// Creates a new shared host state using a custom failure delay (useful in tests).
+    #[must_use]
+    pub fn with_policy_and_delay(
+        auth_policy: HostAuthPolicy,
+        auth_failure_delay: Duration,
+    ) -> (Arc<Self>, mpsc::Receiver<ViewerCommand>) {
         let (video_tx, _) = broadcast::channel(64);
         let (cmd_tx, cmd_rx) = mpsc::channel(256);
         let state = Arc::new(Self {
-            authorized_keys: Arc::new(authorized_keys),
+            auth_policy: Arc::new(auth_policy),
+            auth_failure_delay,
             active_viewers: Arc::new(AtomicUsize::new(0)),
             viewer_notify: Arc::new(Notify::new()),
             video_tx,
@@ -91,7 +109,8 @@ pub async fn handle_viewer_session(
     state: Arc<HostState>,
 ) -> Result<(), ProtoError> {
     configure_socket(&stream)?;
-    let (encrypted, _peer_pub) = accept_handshake(stream, Some(&state.authorized_keys)).await?;
+    let (encrypted, _peer_identity) =
+        accept_handshake_with_policy(stream, &state.auth_policy, state.auth_failure_delay).await?;
     let _guard = ActiveViewerGuard::acquire(&state);
 
     let (mut reader, mut writer) = encrypted.split_with(TcpStream::into_split);

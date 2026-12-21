@@ -1,8 +1,12 @@
-use std::collections::HashSet;
+use std::env;
+use std::fs;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 
-use yukon_proto::{load_authorized_keys, load_or_generate_keypair, ProtoError, SigningKey};
+use yukon_proto::{
+    default_ssh_dir, generate_session_password, load_authorized_keys, load_or_generate_keypair,
+    AuthorizedKeysSource, HostAuthPolicy, ProtoError, SigningKey,
+};
 
 pub const DEFAULT_FPS: u32 = 30;
 pub const DEFAULT_BITRATE: u32 = 2_000_000;
@@ -11,16 +15,20 @@ pub const USAGE: &str = "\
 yukon-host - Yukon remote desktop host agent
 
 USAGE:
-    yukon-host --listen <ip:port> [--server <ip:port> --id <host_id>] [--fps <u32>] [--bitrate <u32>] [--key-dir <dir>] [--authorized-keys <file>]
+    yukon-host --listen <ip:port> [--server <ip:port> --id <host_id>] [--password <secret> | --password-file <path>] [--ssh-auth] [--authorized-keys <file>] [--no-random-password] [--fps <u32>] [--bitrate <u32>] [--key-dir <dir>]
 
 OPTIONS:
     --listen <ip:port>          Local address for direct viewer connections (required)
     --server <ip:port>          Optional rendezvous server address (requires --id)
     --id <host_id>              Optional host identifier for rendezvous registration (requires --server)
+    --password <secret>         Enable password authentication (also reads YUKON_PASSWORD env var)
+    --password-file <path>      Read password authentication secret from file
+    --ssh-auth                  Enable OpenSSH key auth using ~/.ssh/authorized_keys (hot-reloaded)
+    --authorized-keys <file>    Path to authorized_keys file (OpenSSH ssh-ed25519 or hex, hot-reloaded)
+    --no-random-password        Disable automatic ephemeral session password when no auth is set
     --fps <u32>                 Target frames per second (default: 30)
     --bitrate <u32>             Target video bitrate in bps (default: 2000000)
-    --key-dir <dir>             Directory for host.key / host.pub (default: .)
-    --authorized-keys <file>    Path to authorized_keys file (default: <key-dir>/authorized_keys)
+    --key-dir <dir>             Directory for host.key / host.pub (used with --server or legacy keys)
     -h, --help                  Print help information
     -V, --version               Print version information
 ";
@@ -37,10 +45,14 @@ pub struct RendezvousConfig {
 pub struct HostConfig {
     pub listen: SocketAddr,
     pub rendezvous: Option<RendezvousConfig>,
+    pub password: Option<String>,
+    pub password_file: Option<PathBuf>,
+    pub ssh_auth: bool,
+    pub authorized_keys_override: Option<PathBuf>,
+    pub no_random_password: bool,
     pub fps: u32,
     pub bitrate: u32,
-    pub key_dir: PathBuf,
-    pub authorized_keys_path: PathBuf,
+    pub key_dir: Option<PathBuf>,
 }
 
 /// Top-level CLI outcome.
@@ -51,10 +63,11 @@ pub enum CliAction {
     Run(HostConfig),
 }
 
-/// Loaded Ed25519 host identity and authorized viewer public keys.
+/// Loaded host identity (optional Ed25519 key for rendezvous) and viewer authentication policy.
 pub struct HostIdentity {
-    pub signing_key: SigningKey,
-    pub authorized_keys: HashSet<[u8; 32]>,
+    pub signing_key: Option<SigningKey>,
+    pub auth_policy: HostAuthPolicy,
+    pub generated_password: Option<String>,
 }
 
 /// Parses command-line arguments (excluding argv[0]).
@@ -74,10 +87,14 @@ where
     let mut listen: Option<SocketAddr> = None;
     let mut server: Option<SocketAddr> = None;
     let mut host_id: Option<String> = None;
+    let mut password: Option<String> = None;
+    let mut password_file: Option<PathBuf> = None;
+    let mut ssh_auth = false;
+    let mut authorized_keys_override: Option<PathBuf> = None;
+    let mut no_random_password = false;
     let mut fps: u32 = DEFAULT_FPS;
     let mut bitrate: u32 = DEFAULT_BITRATE;
-    let mut key_dir = PathBuf::from(".");
-    let mut authorized_keys_override: Option<PathBuf> = None;
+    let mut key_dir: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < items.len() {
@@ -103,6 +120,27 @@ where
                 }
                 host_id = Some(val.to_owned());
             }
+            "--password" => {
+                let val = next_value(&items, &mut i, "--password")?;
+                if val.is_empty() {
+                    return Err("--password must not be empty".to_owned());
+                }
+                password = Some(val.to_owned());
+            }
+            "--password-file" => {
+                let val = next_value(&items, &mut i, "--password-file")?;
+                password_file = Some(PathBuf::from(val));
+            }
+            "--ssh-auth" => {
+                ssh_auth = true;
+            }
+            "--authorized-keys" => {
+                let val = next_value(&items, &mut i, "--authorized-keys")?;
+                authorized_keys_override = Some(PathBuf::from(val));
+            }
+            "--no-random-password" => {
+                no_random_password = true;
+            }
             "--fps" => {
                 let val = next_value(&items, &mut i, "--fps")?;
                 fps = val
@@ -123,17 +161,17 @@ where
             }
             "--key-dir" => {
                 let val = next_value(&items, &mut i, "--key-dir")?;
-                key_dir = PathBuf::from(val);
-            }
-            "--authorized-keys" => {
-                let val = next_value(&items, &mut i, "--authorized-keys")?;
-                authorized_keys_override = Some(PathBuf::from(val));
+                key_dir = Some(PathBuf::from(val));
             }
             other => {
                 return Err(format!("unknown argument: {other}"));
             }
         }
         i += 1;
+    }
+
+    if password.is_some() && password_file.is_some() {
+        return Err("--password cannot be combined with --password-file".to_owned());
     }
 
     let listen = listen.ok_or_else(|| "missing required option --listen <ip:port>".to_owned())?;
@@ -147,16 +185,18 @@ where
             return Err("--id requires --server <ip:port>".to_owned());
         }
     };
-    let authorized_keys_path =
-        authorized_keys_override.unwrap_or_else(|| key_dir.join("authorized_keys"));
 
     Ok(CliAction::Run(HostConfig {
         listen,
         rendezvous,
+        password,
+        password_file,
+        ssh_auth,
+        authorized_keys_override,
+        no_random_password,
         fps,
         bitrate,
         key_dir,
-        authorized_keys_path,
     }))
 }
 
@@ -168,18 +208,83 @@ fn next_value<'a>(items: &'a [String], index: &mut usize, flag: &str) -> Result<
         .ok_or_else(|| format!("missing value for {flag}"))
 }
 
-/// Loads or generates `host.key`/`host.pub` and loads `authorized_keys` (fail-closed if absent).
+/// Loads host identity (only when `--server` or `--key-dir` is configured) and builds the active
+/// `HostAuthPolicy` (password, hot-reloaded `authorized_keys`, or ephemeral session password).
 pub fn load_identity(config: &HostConfig) -> Result<HostIdentity, ProtoError> {
-    let signing_key = load_or_generate_keypair(&config.key_dir, "host")?;
-    let authorized_keys = if config.authorized_keys_path.exists() {
-        load_authorized_keys(&config.authorized_keys_path)?
+    let env_password = env::var("YUKON_PASSWORD").ok().filter(|s| !s.is_empty());
+    load_identity_with_sources(config, env_password, default_ssh_dir())
+}
+
+fn load_identity_with_sources(
+    config: &HostConfig,
+    env_password: Option<String>,
+    ssh_dir: Option<PathBuf>,
+) -> Result<HostIdentity, ProtoError> {
+    let signing_key = if config.rendezvous.is_some() || config.key_dir.is_some() {
+        let dir = config.key_dir.clone().unwrap_or_else(|| PathBuf::from("."));
+        Some(load_or_generate_keypair(&dir, "host")?)
     } else {
-        HashSet::new()
+        None
     };
+
+    let mut password = if let Some(pw) = &config.password {
+        Some(pw.clone())
+    } else if let Some(path) = &config.password_file {
+        let raw = fs::read_to_string(path)?;
+        let trimmed = raw.trim_end_matches(['\r', '\n']).to_owned();
+        if trimmed.is_empty() {
+            return Err(ProtoError::InvalidKeyFile("password file is empty"));
+        }
+        Some(trimmed)
+    } else {
+        env_password
+    };
+
+    let authorized_keys = if let Some(path) = &config.authorized_keys_override {
+        if path.exists() {
+            let _ = load_authorized_keys(path)?;
+        }
+        Some(AuthorizedKeysSource::File(path.clone()))
+    } else if config.ssh_auth {
+        let ssh = ssh_dir.ok_or(ProtoError::InvalidKeyFile(
+            "could not determine ~/.ssh directory for --ssh-auth",
+        ))?;
+        let path = ssh.join("authorized_keys");
+        if path.exists() {
+            let _ = load_authorized_keys(&path)?;
+        }
+        Some(AuthorizedKeysSource::File(path))
+    } else if let Some(dir) = &config.key_dir {
+        let candidate = dir.join("authorized_keys");
+        if candidate.exists() {
+            let _ = load_authorized_keys(&candidate)?;
+            Some(AuthorizedKeysSource::File(candidate))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let mut generated_password = None;
+    if password.is_none() && authorized_keys.is_none() {
+        if config.no_random_password {
+            return Err(ProtoError::InvalidKeyFile(
+                "no authentication method configured and --no-random-password is set",
+            ));
+        }
+        let ephemeral = generate_session_password();
+        password = Some(ephemeral.clone());
+        generated_password = Some(ephemeral);
+    }
 
     Ok(HostIdentity {
         signing_key,
-        authorized_keys,
+        auth_policy: HostAuthPolicy {
+            password,
+            authorized_keys,
+        },
+        generated_password,
     })
 }
 
@@ -189,9 +294,11 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
-    use yukon_proto::{encode_hex, load_or_generate_keypair};
+    use yukon_proto::{
+        encode_hex, load_or_generate_keypair, AUTH_METHOD_ED25519, AUTH_METHOD_PASSWORD,
+    };
 
-    use super::{load_identity, parse_args, CliAction, DEFAULT_BITRATE, DEFAULT_FPS};
+    use super::{load_identity_with_sources, parse_args, CliAction, DEFAULT_BITRATE, DEFAULT_FPS};
 
     fn unique_temp_dir(label: &str) -> PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -214,7 +321,9 @@ mod tests {
         assert_eq!(cfg.listen, "127.0.0.1:21118".parse().unwrap());
         assert_eq!(cfg.fps, DEFAULT_FPS);
         assert_eq!(cfg.bitrate, DEFAULT_BITRATE);
-        assert_eq!(cfg.authorized_keys_path, PathBuf::from("./authorized_keys"));
+        assert_eq!(cfg.key_dir, None);
+        assert!(!cfg.ssh_auth);
+        assert!(!cfg.no_random_password);
 
         let action = parse_args([
             "--listen",
@@ -225,6 +334,9 @@ mod tests {
             "4000000",
             "--key-dir",
             "/tmp/yukon-keys",
+            "--password",
+            "s3cr3t",
+            "--ssh-auth",
         ])
         .unwrap();
         let CliAction::Run(cfg) = action else {
@@ -232,10 +344,9 @@ mod tests {
         };
         assert_eq!(cfg.fps, 60);
         assert_eq!(cfg.bitrate, 4_000_000);
-        assert_eq!(
-            cfg.authorized_keys_path,
-            PathBuf::from("/tmp/yukon-keys/authorized_keys")
-        );
+        assert_eq!(cfg.key_dir, Some(PathBuf::from("/tmp/yukon-keys")));
+        assert_eq!(cfg.password.as_deref(), Some("s3cr3t"));
+        assert!(cfg.ssh_auth);
     }
 
     #[test]
@@ -243,6 +354,15 @@ mod tests {
         assert!(parse_args(["--fps", "30"]).is_err());
         assert!(parse_args(["--listen", "127.0.0.1:21118", "--fps", "0"]).is_err());
         assert!(parse_args(["--listen", "127.0.0.1:21118", "--bitrate", "0"]).is_err());
+        assert!(parse_args([
+            "--listen",
+            "127.0.0.1:21118",
+            "--password",
+            "a",
+            "--password-file",
+            "/tmp/pw",
+        ])
+        .is_err());
     }
 
     #[test]
@@ -300,13 +420,69 @@ mod tests {
             panic!("expected Run action");
         };
 
-        let identity = load_identity(&cfg).unwrap();
+        let identity = load_identity_with_sources(&cfg, None, None).unwrap();
+        assert!(identity.signing_key.is_some());
         assert!(dir.join("host.key").exists());
         assert!(dir.join("host.pub").exists());
-        assert_eq!(identity.authorized_keys.len(), 1);
-        assert!(identity
+        assert_eq!(identity.auth_policy.auth_methods(), AUTH_METHOD_ED25519);
+        assert!(identity.generated_password.is_none());
+        let resolved = identity
+            .auth_policy
             .authorized_keys
-            .contains(viewer.verifying_key().as_bytes()));
+            .unwrap()
+            .resolve()
+            .unwrap();
+        assert_eq!(resolved.len(), 1);
+        assert!(resolved.contains(viewer.verifying_key().as_bytes()));
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_load_identity_zero_config_ephemeral_password_and_password_file() {
+        // Zero-config direct mode generates ephemeral password and creates no signing key.
+        let CliAction::Run(cfg) = parse_args(["--listen", "127.0.0.1:21118"]).unwrap() else {
+            panic!("expected Run action");
+        };
+        let identity = load_identity_with_sources(&cfg, None, None).unwrap();
+        assert!(identity.signing_key.is_none());
+        assert_eq!(identity.auth_policy.auth_methods(), AUTH_METHOD_PASSWORD);
+        let generated = identity
+            .generated_password
+            .expect("expected generated session password");
+        assert_eq!(generated.len(), 9);
+        assert_eq!(
+            identity.auth_policy.password.as_deref(),
+            Some(generated.as_str())
+        );
+
+        // --no-random-password fails closed when no auth is configured.
+        let CliAction::Run(fail_cfg) =
+            parse_args(["--listen", "127.0.0.1:21118", "--no-random-password"]).unwrap()
+        else {
+            panic!("expected Run action");
+        };
+        assert!(load_identity_with_sources(&fail_cfg, None, None).is_err());
+
+        // --password-file trims trailing newlines and YUKON_PASSWORD works as env fallback.
+        let dir = unique_temp_dir("pwfile");
+        let pw_file = dir.join("pw.txt");
+        fs::write(&pw_file, "file-secret\r\n").unwrap();
+        let CliAction::Run(pw_cfg) = parse_args([
+            "--listen",
+            "127.0.0.1:21118",
+            "--password-file",
+            pw_file.to_str().unwrap(),
+        ])
+        .unwrap() else {
+            panic!("expected Run action");
+        };
+        let pw_id = load_identity_with_sources(&pw_cfg, Some("env-ignored".into()), None).unwrap();
+        assert_eq!(pw_id.auth_policy.password.as_deref(), Some("file-secret"));
+
+        let env_id = load_identity_with_sources(&cfg, Some("env-secret".into()), None).unwrap();
+        assert_eq!(env_id.auth_policy.password.as_deref(), Some("env-secret"));
+        assert!(env_id.generated_password.is_none());
 
         fs::remove_dir_all(&dir).unwrap();
     }
