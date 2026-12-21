@@ -14,6 +14,12 @@ pub enum ProtoError {
     InvalidPayload(&'static str),
     /// Key or `authorized_keys` file could not be parsed.
     InvalidKeyFile(&'static str),
+    /// AEAD nonce counter reached `u64::MAX`.
+    NonceOverflow,
+    /// AEAD encryption failed.
+    EncryptionFailed,
+    /// AEAD authentication tag or AAD verification failed.
+    DecryptionFailed,
     /// Underlying transport I/O error.
     Io(io::Error),
 }
@@ -26,6 +32,9 @@ impl fmt::Display for ProtoError {
             Self::PayloadTooLarge(len) => write!(f, "payload length exceeds limit: {len} bytes"),
             Self::InvalidPayload(reason) => write!(f, "invalid payload: {reason}"),
             Self::InvalidKeyFile(reason) => write!(f, "invalid key file: {reason}"),
+            Self::NonceOverflow => write!(f, "AEAD nonce counter overflow"),
+            Self::EncryptionFailed => write!(f, "AEAD encryption failed"),
+            Self::DecryptionFailed => write!(f, "AEAD decryption or authentication failed"),
             Self::Io(err) => write!(f, "I/O error: {err}"),
         }
     }

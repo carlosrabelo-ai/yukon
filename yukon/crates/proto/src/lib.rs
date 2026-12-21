@@ -1,5 +1,6 @@
 //! Shared wire protocol and cryptography primitives for Yukon.
 
+pub mod cipher;
 pub mod error;
 pub mod frame;
 pub mod keys;
@@ -7,6 +8,7 @@ pub mod packet;
 pub mod payload;
 pub mod transport;
 
+pub use cipher::{EncryptedReader, EncryptedStream, EncryptedWriter};
 pub use error::ProtoError;
 pub use frame::{FrameHeader, HEADER_LEN, MAX_PAYLOAD_LEN, PROTOCOL_MAGIC};
 pub use keys::{
