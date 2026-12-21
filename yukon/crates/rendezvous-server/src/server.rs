@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use proto::{
     accept_handshake, configure_socket, read_raw_frame, write_raw_frame, EncryptedStream,
-    FrameHeader, PacketType, ProtoError, RegisterHost, RelayToken,
+    FrameHeader, LookupHost, LookupResult, PacketType, ProtoError, RegisterHost, RelayToken,
 };
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -157,8 +157,50 @@ pub async fn handle_connection(
             let reg = RegisterHost::decode(&body)?;
             handle_host_registration(stream, peer_addr, reg, state, heartbeat).await
         }
+        PacketType::LookupHost => {
+            let lookup = LookupHost::decode(&body)?;
+            handle_lookup_host(&mut stream, header.timestamp_us, lookup, &state).await
+        }
         _ => Ok(()),
     }
+}
+
+async fn handle_lookup_host(
+    stream: &mut TcpStream,
+    timestamp_us: u32,
+    lookup: LookupHost,
+    state: &ServerState,
+) -> Result<(), ProtoError> {
+    let result = if lookup.host_id.is_empty() {
+        LookupResult {
+            found: true,
+            endpoints: Vec::new(),
+            relay_token: None,
+            host_list: state.list_host_ids(),
+        }
+    } else if let Some(endpoints) = state
+        .hosts
+        .get(&lookup.host_id)
+        .map(|entry| entry.endpoints.clone())
+    {
+        let token = state.allocate_relay_token(&lookup.host_id);
+        LookupResult {
+            found: true,
+            endpoints,
+            relay_token: Some(token),
+            host_list: Vec::new(),
+        }
+    } else {
+        LookupResult {
+            found: false,
+            endpoints: Vec::new(),
+            relay_token: None,
+            host_list: Vec::new(),
+        }
+    };
+
+    let payload = result.encode()?;
+    write_raw_frame(stream, PacketType::LookupResult, timestamp_us, &payload).await
 }
 
 async fn handle_host_registration(
@@ -483,6 +525,132 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(state.list_host_ids(), vec!["healthy-pc"]);
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn test_lookup_host_by_id_and_list_enumeration() {
+        use proto::{LookupHost, LookupResult};
+
+        let state = ServerState::new(None);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server_state = Arc::clone(&state);
+        let server_task = tokio::spawn(async move {
+            let _ =
+                run_server_with_config(listener, server_state, HeartbeatConfig::default()).await;
+        });
+
+        // Register two hosts in non-alphabetical order.
+        let mut h_zeta = TcpStream::connect(addr).await.unwrap();
+        write_raw_frame(
+            &mut h_zeta,
+            PacketType::RegisterHost,
+            0,
+            &RegisterHost {
+                host_id: "zeta-box".into(),
+                local_port: 21118,
+                endpoints: vec!["10.8.0.2".into()],
+            }
+            .encode()
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read_raw_frame(&mut h_zeta).await.unwrap().0.msg_type,
+            PacketType::Pong
+        );
+
+        let mut h_alpha = TcpStream::connect(addr).await.unwrap();
+        write_raw_frame(
+            &mut h_alpha,
+            PacketType::RegisterHost,
+            0,
+            &RegisterHost {
+                host_id: "alpha-box".into(),
+                local_port: 21119,
+                endpoints: vec!["192.168.1.40".into()],
+            }
+            .encode()
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            read_raw_frame(&mut h_alpha).await.unwrap().0.msg_type,
+            PacketType::Pong
+        );
+
+        // 1. Empty host_id returns sorted host_list (--list).
+        let mut v_list = TcpStream::connect(addr).await.unwrap();
+        write_raw_frame(
+            &mut v_list,
+            PacketType::LookupHost,
+            11,
+            &LookupHost {
+                host_id: String::new(),
+            }
+            .encode()
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let (hdr, body) = read_raw_frame(&mut v_list).await.unwrap();
+        assert_eq!(hdr.msg_type, PacketType::LookupResult);
+        assert_eq!(hdr.timestamp_us, 11);
+        let list_res = LookupResult::decode(&body).unwrap();
+        assert!(list_res.found);
+        assert_eq!(list_res.host_list, vec!["alpha-box", "zeta-box"]);
+        assert!(list_res.relay_token.is_none());
+
+        // 2. Lookup by existing host_id returns endpoints and allocates a 16-byte relay token.
+        let mut v_lookup = TcpStream::connect(addr).await.unwrap();
+        write_raw_frame(
+            &mut v_lookup,
+            PacketType::LookupHost,
+            22,
+            &LookupHost {
+                host_id: "alpha-box".into(),
+            }
+            .encode()
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let (hdr, body) = read_raw_frame(&mut v_lookup).await.unwrap();
+        assert_eq!(hdr.msg_type, PacketType::LookupResult);
+        let found_res = LookupResult::decode(&body).unwrap();
+        assert!(found_res.found);
+        assert!(found_res
+            .endpoints
+            .contains(&"192.168.1.40:21119".to_owned()));
+        let token = found_res
+            .relay_token
+            .expect("must issue 16-byte relay token");
+        assert!(state.pending_relays.contains_key(&token));
+
+        // 3. Lookup by unknown host_id returns found = false.
+        let mut v_miss = TcpStream::connect(addr).await.unwrap();
+        write_raw_frame(
+            &mut v_miss,
+            PacketType::LookupHost,
+            33,
+            &LookupHost {
+                host_id: "missing-box".into(),
+            }
+            .encode()
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let (_, body) = read_raw_frame(&mut v_miss).await.unwrap();
+        let miss_res = LookupResult::decode(&body).unwrap();
+        assert!(!miss_res.found);
+        assert!(miss_res.endpoints.is_empty());
+        assert!(miss_res.relay_token.is_none());
 
         server_task.abort();
     }
