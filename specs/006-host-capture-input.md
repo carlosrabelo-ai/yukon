@@ -5,7 +5,7 @@
 
 ## Goal
 
-Implement trait-based, `#[cfg(target_os)]`-dispatched screen capture, H.264 video encoding, and input injection in `remote-host`, running capture/encode strictly on demand when at least one viewer is authenticated.
+Implement trait-based, `#[cfg(target_os)]`-dispatched screen capture, H.264 video encoding, and input injection in `yukon-host`, running capture/encode strictly on demand when at least one viewer is authenticated.
 
 ## Invariants
 
@@ -17,7 +17,7 @@ From [000-constitution.md](000-constitution.md):
 
 ## Behavior
 
-### Core Traits (`crates/remote-host/src/platform/mod.rs`)
+### Core Traits (`crates/yukon-host/src/platform/mod.rs`)
 ```rust
 pub struct CapturedFrame {
     pub width: u32,
@@ -57,7 +57,7 @@ pub trait InputInjector: Send {
   - `VideoEncoder`: Media Foundation H.264 hardware encoder with `openh264` software fallback.
   - `InputInjector`: Win32 `SendInput` with `MOUSEEVENTF_ABSOLUTE` mapping `0..=65535` directly.
 
-### On-Demand Pipeline (`crates/remote-host/src/pipeline.rs`)
+### On-Demand Pipeline (`crates/yukon-host/src/pipeline.rs`)
 - Waits on a `Notify` signal whenever `active_viewers == 0` (zero capture/encode CPU usage while idle).
 - When `active_viewers >= 1`:
   - Captures at `--fps` cadence, converts RGBA → YUV420p if needed by encoder, encodes H.264, and broadcasts `VideoKeyframe` (`0x20`) or `VideoDelta` (`0x21`) to all authenticated viewers.
@@ -66,7 +66,7 @@ pub trait InputInjector: Send {
 
 ## Acceptance
 
-- Unit tests in `crates/remote-host/src/pipeline.rs`:
+- Unit tests in `crates/yukon-host/src/pipeline.rs`:
   - `test_pipeline_idle_with_zero_viewers`
   - `test_pipeline_emits_keyframe_on_viewer_join_and_request`
   - `test_input_dispatch_forwards_normalized_events`
@@ -74,8 +74,8 @@ pub trait InputInjector: Send {
 
 ## Out of scope
 
-- `remote-viewer` direct client (`007`).
-- `rendezvous-server` (`008`) and rendezvous integration (`009`).
+- `yukon-viewer` direct client (`007`).
+- `yukon-server` (`008`) and rendezvous integration (`009`).
 
 ## Tasks
 
@@ -84,4 +84,4 @@ Check a box only in the change that implements that task. One change implements 
 - [x] 006.1 Define platform traits and `openh264` encoder — create `ScreenCapturer`, `VideoEncoder`, `InputInjector` traits and static `openh264` Baseline zerolatency encoder with unit test.
 - [x] 006.2 Implement Linux backend (`#[cfg(target_os = "linux")]`) — implement X11 MIT-SHM capturer, VA-API/`openh264` encoder selection, and `/dev/uinput` or XTest input injector.
 - [x] 006.3 Implement Windows backend (`#[cfg(target_os = "windows")]`) — implement `IDXGIOutputDuplication` capturer, Media Foundation H.264 (with `openh264` fallback), and `SendInput` (`MOUSEEVENTF_ABSOLUTE`) injector.
-- [x] 006.4 Wire on-demand capture/encode and input pipeline — connect `active_viewers` gating, `RequestKeyframe` handling, and input dispatch in `crates/remote-host/src/pipeline.rs` with unit tests.
+- [x] 006.4 Wire on-demand capture/encode and input pipeline — connect `active_viewers` gating, `RequestKeyframe` handling, and input dispatch in `crates/yukon-host/src/pipeline.rs` with unit tests.

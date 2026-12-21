@@ -20,10 +20,10 @@ The repository places the Cargo workspace under `yukon/` and root orchestration 
 | `Makefile` | Build, test, quality, and cross-compile orchestrator |
 | `.make/` | Bash helper scripts (`build.sh`, `test.sh`, `quality.sh`, `clean.sh`) |
 | `yukon/Cargo.toml` | Cargo workspace root (`resolver = "2"`) and `[profile.release]` |
-| `yukon/crates/proto/` | Shared library crate: TCP framing, `PacketType`, E2E crypto, key storage |
-| `yukon/crates/rendezvous-server/` | Binary crate: in-memory host registry (`DashMap`) and zero-copy relay |
-| `yukon/crates/remote-host/` | Binary crate: dual direct/relay host, screen capture, H.264 encode, input inject |
-| `yukon/crates/remote-viewer/` | Binary crate: Smart Connect client, `winit` window, `openh264` decode, input capture |
+| `yukon/crates/yukon-proto/` | Shared library crate: TCP framing, `PacketType`, E2E crypto, key storage |
+| `yukon/crates/yukon-server/` | Binary crate: in-memory host registry (`DashMap`) and zero-copy relay |
+| `yukon/crates/yukon-host/` | Binary crate: dual direct/relay host, screen capture, H.264 encode, input inject |
+| `yukon/crates/yukon-viewer/` | Binary crate: Smart Connect client, `winit` window, `openh264` decode, input capture |
 | `specs/` | Architectural specifications governing the project |
 | `LICENSE` | Project license (required from the first commit / `001`) |
 | `README.md` | English overview (stub in `001`; full depth in `010`) |
@@ -89,7 +89,7 @@ The repository places the Cargo workspace under `yukon/` and root orchestration 
 - Ed25519 identity keypairs are generated and persisted on first run (`host.key`/`host.pub`, `viewer.key`/`viewer.pub`).
 - X25519 ephemeral key exchange is authenticated by Ed25519 signatures and checked against `authorized_keys` (host) or `--auth-hosts` (rendezvous server).
 - All post-handshake packets are encrypted with ChaCha20-Poly1305 using strictly incremental nonces.
-- `rendezvous-server` relays encrypted bytes via `tokio::io::copy_bidirectional` and never holds session keys.
+- `yukon-server` relays encrypted bytes via `tokio::io::copy_bidirectional` and never holds session keys.
 
 ## Specs are the definition
 
@@ -97,7 +97,7 @@ Behavior is whatever the spec text says. A spec does not point to an external re
 
 ## Tests & validation
 
-- Unit tests in `crates/proto`, `crates/rendezvous-server`, `crates/remote-host`, and `crates/remote-viewer`.
+- Unit tests in `crates/yukon-proto`, `crates/yukon-server`, `crates/yukon-host`, and `crates/yukon-viewer`.
 - Loopback integration tests verifying handshake, relay bridging, and Smart Connect fallback.
 - `make quality` runs formatting, clippy, tests, forbidden-dependency audit, and `todo!()`/`unimplemented!()` checks.
 

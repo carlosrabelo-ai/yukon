@@ -36,9 +36,9 @@ make release
 
 Isso gera três binários release stripados em `yukon/target/release/`:
 
-- `rendezvous-server`
-- `remote-host`
-- `remote-viewer`
+- `yukon-server`
+- `yukon-host`
+- `yukon-viewer`
 
 ### Cross-Compilation
 
@@ -47,7 +47,7 @@ Linux estático (`musl`):
 ```bash
 rustup target add x86_64-unknown-linux-musl
 cargo build --manifest-path yukon/Cargo.toml --release --target x86_64-unknown-linux-musl --workspace
-# Ou pelo alvo auxiliar (passe ex. "-p rendezvous-server" para .make/cross.sh musl se libs X11 estáticas não estiverem disponíveis):
+# Ou pelo alvo auxiliar (passe ex. "-p yukon-server" para .make/cross.sh musl se libs X11 estáticas não estiverem disponíveis):
 make build-musl
 ```
 
@@ -64,17 +64,17 @@ make build-windows
 
 ### Modo Direto IP-para-IP
 
-1. Gere o par de chaves do viewer na primeira execução (ou inicie `remote-viewer` uma vez para exibir sua chave pública) e adicione o conteúdo de `viewer.pub` ao arquivo `authorized_keys` do host.
+1. Gere o par de chaves do viewer na primeira execução (ou inicie `yukon-viewer` uma vez para exibir sua chave pública) e adicione o conteúdo de `viewer.pub` ao arquivo `authorized_keys` do host.
 2. Inicie o agente host na máquina de destino:
 
 ```bash
-remote-host --listen 0.0.0.0:21118 --fps 30 --bitrate 2000000
+yukon-host --listen 0.0.0.0:21118 --fps 30 --bitrate 2000000
 ```
 
 3. Conecte diretamente a partir do viewer:
 
 ```bash
-remote-viewer --ip 192.168.1.50:21118
+yukon-viewer --ip 192.168.1.50:21118
 ```
 
 ### Rendezvous e Relay Zero-Copy
@@ -82,32 +82,32 @@ remote-viewer --ip 192.168.1.50:21118
 1. Inicie o servidor rendezvous em uma máquina acessível (opcionalmente restringindo quais hosts podem se registrar com `--auth-hosts`):
 
 ```bash
-rendezvous-server --bind 0.0.0.0:21116
+yukon-server --bind 0.0.0.0:21116
 # Com allowlist Ed25519 de hosts:
-rendezvous-server --bind 0.0.0.0:21116 --auth-hosts /etc/yukon/auth_hosts
+yukon-server --bind 0.0.0.0:21116 --auth-hosts /etc/yukon/auth_hosts
 ```
 
-2. Execute o `remote-host` em modo dual para atender viewers diretos em LAN/VPN enquanto permanece registrado no servidor rendezvous (com backoff exponencial automático de 1 s–30 s):
+2. Execute o `yukon-host` em modo dual para atender viewers diretos em LAN/VPN enquanto permanece registrado no servidor rendezvous (com backoff exponencial automático de 1 s–30 s):
 
 ```bash
-remote-host --listen 0.0.0.0:21118 --server 203.0.113.10:21116 --id office-pc
+yukon-host --listen 0.0.0.0:21118 --server 203.0.113.10:21116 --id office-pc
 ```
 
 3. Liste os hosts online registrados no servidor rendezvous:
 
 ```bash
-remote-viewer --server 203.0.113.10:21116 --list
+yukon-viewer --server 203.0.113.10:21116 --list
 ```
 
 4. Conecte usando Smart Connect (tenta TCP direto por 400 ms e faz fallback automático para o relay zero-copy):
 
 ```bash
-remote-viewer --server 203.0.113.10:21116 --id office-pc
+yukon-viewer --server 203.0.113.10:21116 --id office-pc
 ```
 
 ### Atalhos Locais do Viewer
 
-Estes atalhos são interceptados localmente pelo `remote-viewer` e nunca são encaminhados ao host remoto:
+Estes atalhos são interceptados localmente pelo `yukon-viewer` e nunca são encaminhados ao host remoto:
 
 - `Ctrl + Alt + Shift + Q` — encerra a sessão e fecha a janela com segurança
 - `Ctrl + Alt + Shift + F` — alterna o modo tela cheia sem bordas
@@ -116,23 +116,23 @@ Estes atalhos são interceptados localmente pelo `remote-viewer` e nunca são en
 
 O Yukon utiliza arquivos de chave Ed25519 armazenados no diretório informado em `--key-dir` (padrão: diretório atual `.`):
 
-- `host.key` / `host.pub` — gerados automaticamente na primeira execução do `remote-host` (chave privada salva com permissão `0600` no Unix)
-- `viewer.key` / `viewer.pub` — gerados automaticamente na primeira execução do `remote-viewer` (chave privada salva com permissão `0600` no Unix)
-- `authorized_keys` — uma chave pública Ed25519 em hexadecimal (64 caracteres) por linha (linhas em branco e comentários `#` são ignorados); lido pelo `remote-host` (`--authorized-keys <file>`) e opcionalmente pelo `rendezvous-server` (`--auth-hosts <file>`)
+- `host.key` / `host.pub` — gerados automaticamente na primeira execução do `yukon-host` (chave privada salva com permissão `0600` no Unix)
+- `viewer.key` / `viewer.pub` — gerados automaticamente na primeira execução do `yukon-viewer` (chave privada salva com permissão `0600` no Unix)
+- `authorized_keys` — uma chave pública Ed25519 em hexadecimal (64 caracteres) por linha (linhas em branco e comentários `#` são ignorados); lido pelo `yukon-host` (`--authorized-keys <file>`) e opcionalmente pelo `yukon-server` (`--auth-hosts <file>`)
 
-A autenticação do host opera em modo fail-closed: se `authorized_keys` estiver ausente ou vazio, o `remote-host` rejeita qualquer tentativa de conexão.
+A autenticação do host opera em modo fail-closed: se `authorized_keys` estiver ausente ou vazio, o `yukon-host` rejeita qualquer tentativa de conexão.
 
 ## Estrutura do Projeto
 
 ```text
 yukon/
-├── crates/proto/              # Framing binário compartilhado, payloads e criptografia E2E em Rust puro
-├── crates/rendezvous-server/  # Registro em memória DashMap e binário de relay TCP zero-copy
-├── crates/remote-host/        # Captura de tela, codificador H.264, injeção de entrada e agente host
-└── crates/remote-viewer/      # Interface nativa winit + softbuffer, decodificador OpenH264 e Smart Connect
-.make/                         # Scripts de build, testes, qualidade, cross-compilation e smoke test
-docs/                          # Guias técnicos (docs/protocol.md, docs/architecture.md)
-Makefile                       # Orquestrador de tarefas na raiz
+├── crates/yukon-proto/   # Framing binário compartilhado, payloads e criptografia E2E em Rust puro
+├── crates/yukon-server/  # Registro em memória DashMap e binário de relay TCP zero-copy
+├── crates/yukon-host/    # Captura de tela, codificador H.264, injeção de entrada e agente host
+└── crates/yukon-viewer/  # Interface nativa winit + softbuffer, decodificador OpenH264 e Smart Connect
+.make/                    # Scripts de build, testes, qualidade, cross-compilation e smoke test
+docs/                     # Guias técnicos (docs/protocol.md, docs/architecture.md)
+Makefile                  # Orquestrador de tarefas na raiz
 ```
 
 Consulte [Protocolo e Criptografia](docs/protocol.md) e [Arquitetura do Sistema](docs/architecture.md) para detalhes do formato binário e do design interno.

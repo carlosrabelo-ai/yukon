@@ -19,7 +19,7 @@ From [000-constitution.md](000-constitution.md):
 - Expand the `001` stubs into full documentation including:
   - Project overview and Highlights (ultra-lightweight native binaries, pure-Rust E2E crypto, direct IP-to-IP and rendezvous/relay operation).
   - Exact build commands (`cargo build --release`, `x86_64-unknown-linux-musl`, `x86_64-pc-windows-gnu`).
-  - Execution examples for `rendezvous-server`, `remote-host`, and `remote-viewer` (`--ip`, `--server --id`, `--server --list`).
+  - Execution examples for `yukon-server`, `yukon-host`, and `yukon-viewer` (`--ip`, `--server --id`, `--server --list`).
   - Local viewer shortcuts (`Ctrl+Alt+Shift+Q`, `Ctrl+Alt+Shift+F`) and key management (`host.key`/`host.pub`, `viewer.key`/`viewer.pub`, `authorized_keys`).
   - Development section (`make build`, `make test`, `make quality`).
 

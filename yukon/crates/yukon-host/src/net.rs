@@ -1,0 +1,167 @@
+use std::collections::HashSet;
+use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{broadcast, mpsc, Notify};
+use yukon_proto::{
+    accept_handshake, configure_socket, KeyEvent, MouseButton, MouseMove, MouseScroll, PacketType,
+    ProtoError,
+};
+
+/// Encoded video packet fanned out from the capture/encode pipeline to all authenticated viewers.
+#[derive(Debug, Clone)]
+pub struct VideoFramePacket {
+    pub is_keyframe: bool,
+    pub timestamp_us: u32,
+    pub data: Vec<u8>,
+}
+
+/// Decrypted control or input command sent by an authenticated viewer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ViewerCommand {
+    RequestKeyframe,
+    MouseMove(MouseMove),
+    MouseButton(MouseButton),
+    MouseScroll(MouseScroll),
+    KeyEvent(KeyEvent),
+}
+
+/// Shared runtime state connecting network sessions with the capture/input pipeline.
+pub struct HostState {
+    pub authorized_keys: Arc<HashSet<[u8; 32]>>,
+    pub active_viewers: Arc<AtomicUsize>,
+    pub viewer_notify: Arc<Notify>,
+    pub video_tx: broadcast::Sender<VideoFramePacket>,
+    pub cmd_tx: mpsc::Sender<ViewerCommand>,
+}
+
+impl HostState {
+    /// Creates a new shared host state and returns `(state, cmd_rx)` for the pipeline consumer.
+    #[must_use]
+    pub fn new(authorized_keys: HashSet<[u8; 32]>) -> (Arc<Self>, mpsc::Receiver<ViewerCommand>) {
+        let (video_tx, _) = broadcast::channel(64);
+        let (cmd_tx, cmd_rx) = mpsc::channel(256);
+        let state = Arc::new(Self {
+            authorized_keys: Arc::new(authorized_keys),
+            active_viewers: Arc::new(AtomicUsize::new(0)),
+            viewer_notify: Arc::new(Notify::new()),
+            video_tx,
+            cmd_tx,
+        });
+        (state, cmd_rx)
+    }
+
+    /// Returns the number of currently authenticated viewer sessions.
+    #[must_use]
+    pub fn active_viewer_count(&self) -> usize {
+        self.active_viewers.load(Ordering::SeqCst)
+    }
+}
+
+/// RAII guard that increments `active_viewers` on authentication and decrements on drop.
+struct ActiveViewerGuard {
+    counter: Arc<AtomicUsize>,
+    notify: Arc<Notify>,
+}
+
+impl ActiveViewerGuard {
+    fn acquire(state: &HostState) -> Self {
+        state.active_viewers.fetch_add(1, Ordering::SeqCst);
+        state.viewer_notify.notify_waiters();
+        let _ = state.cmd_tx.try_send(ViewerCommand::RequestKeyframe);
+        Self {
+            counter: Arc::clone(&state.active_viewers),
+            notify: Arc::clone(&state.viewer_notify),
+        }
+    }
+}
+
+impl Drop for ActiveViewerGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::SeqCst);
+        self.notify.notify_waiters();
+    }
+}
+
+/// Authenticates a viewer TCP stream (direct or relayed) and bridges encrypted video and input.
+pub async fn handle_viewer_session(
+    stream: TcpStream,
+    state: Arc<HostState>,
+) -> Result<(), ProtoError> {
+    configure_socket(&stream)?;
+    let (encrypted, _peer_pub) = accept_handshake(stream, Some(&state.authorized_keys)).await?;
+    let _guard = ActiveViewerGuard::acquire(&state);
+
+    let (mut reader, mut writer) = encrypted.split_with(TcpStream::into_split);
+    let mut video_rx = state.video_tx.subscribe();
+
+    loop {
+        tokio::select! {
+            video = video_rx.recv() => {
+                match video {
+                    Ok(frame) => {
+                        let msg_type = if frame.is_keyframe {
+                            PacketType::VideoKeyframe
+                        } else {
+                            PacketType::VideoDelta
+                        };
+                        writer
+                            .send_packet(msg_type, frame.timestamp_us, &frame.data)
+                            .await?;
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let _ = state.cmd_tx.try_send(ViewerCommand::RequestKeyframe);
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+            incoming = reader.recv_packet() => {
+                let (header, body) = incoming?;
+                match header.msg_type {
+                    PacketType::Ping => {
+                        writer
+                            .send_packet(PacketType::Pong, header.timestamp_us, &body)
+                            .await?;
+                    }
+                    PacketType::RequestKeyframe => {
+                        let _ = state.cmd_tx.try_send(ViewerCommand::RequestKeyframe);
+                    }
+                    PacketType::MouseMove => {
+                        let mv = MouseMove::decode(&body)?;
+                        let _ = state.cmd_tx.try_send(ViewerCommand::MouseMove(mv));
+                    }
+                    PacketType::MouseButton => {
+                        let btn = MouseButton::decode(&body)?;
+                        let _ = state.cmd_tx.try_send(ViewerCommand::MouseButton(btn));
+                    }
+                    PacketType::MouseScroll => {
+                        let scroll = MouseScroll::decode(&body)?;
+                        let _ = state.cmd_tx.try_send(ViewerCommand::MouseScroll(scroll));
+                    }
+                    PacketType::KeyEvent => {
+                        let key = KeyEvent::decode(&body)?;
+                        let _ = state.cmd_tx.try_send(ViewerCommand::KeyEvent(key));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Accepts direct incoming TCP connections and spawns an authenticated session task for each.
+pub async fn run_direct_listener(listener: TcpListener, state: Arc<HostState>) -> io::Result<()> {
+    loop {
+        let (stream, peer_addr) = listener.accept().await?;
+        let session_state = Arc::clone(&state);
+        tokio::spawn(async move {
+            if let Err(err) = handle_viewer_session(stream, session_state).await {
+                eprintln!("yukon-host: session {peer_addr} ended: {err}");
+            }
+        });
+    }
+}

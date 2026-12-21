@@ -1,0 +1,11 @@
+[package]
+name = "yukon-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+dashmap = "6"
+yukon-proto = { path = "../yukon-proto" }
+rand = "0.8"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }

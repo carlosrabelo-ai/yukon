@@ -1,15 +1,15 @@
 # Yukon System Architecture
 
-Yukon is organized as a Cargo workspace under `yukon/` composed of one shared library crate (`proto`) and three minimal native binaries (`rendezvous-server`, `remote-host`, `remote-viewer`).
+Yukon is organized as a Cargo workspace under `yukon/` composed of one shared library crate (`yukon-proto`) and three minimal native binaries (`yukon-server`, `yukon-host`, `yukon-viewer`).
 
 ## Workspace Components
 
 ```text
 yukon/crates/
-├── proto/              # Wire framing, payload codecs, Ed25519/X25519 handshake, ChaCha20-Poly1305
-├── rendezvous-server/  # Stateless DashMap host registry and zero-copy TCP relay
-├── remote-host/        # Direct listener, outbound rendezvous client, capture/encode/input pipeline
-└── remote-viewer/      # Direct & Smart Connect client, OpenH264 decoder, winit + softbuffer UI
+├── yukon-proto/   # Wire framing, payload codecs, Ed25519/X25519 handshake, ChaCha20-Poly1305
+├── yukon-server/  # Stateless DashMap host registry and zero-copy TCP relay
+├── yukon-host/    # Direct listener, outbound rendezvous client, capture/encode/input pipeline
+└── yukon-viewer/  # Direct & Smart Connect client, OpenH264 decoder, winit + softbuffer UI
 ```
 
 All binaries share the workspace release profile (`opt-level = "z"`, `lto = true`, `codegen-units = 1`, `panic = "abort"`, `strip = true`), yielding stripped binaries with zero OpenSSL, external FFmpeg, Electron, or WebView dependencies.
@@ -19,28 +19,28 @@ All binaries share the workspace release profile (`opt-level = "z"`, `lto = true
 ### 1. Direct IP-to-IP Mode
 
 ```text
-remote-viewer --ip <host:21118>  ====[ TCP + E2E Handshake + ChaCha20-Poly1305 ]====>  remote-host --listen 0.0.0.0:21118
+yukon-viewer --ip <host:21118>  ====[ TCP + E2E Handshake + ChaCha20-Poly1305 ]====>  yukon-host --listen 0.0.0.0:21118
 ```
 
-- `remote-host` listens directly on `--listen <ip:port>`, sets `TCP_NODELAY = true`, and runs `proto::accept_handshake` against `authorized_keys`.
-- `remote-viewer` connects directly, completes `proto::initiate_handshake`, sends `RequestKeyframe`, decodes incoming H.264 packets, and streams normalized input events.
+- `yukon-host` listens directly on `--listen <ip:port>`, sets `TCP_NODELAY = true`, and runs `yukon_proto::accept_handshake` against `authorized_keys`.
+- `yukon-viewer` connects directly, completes `yukon_proto::initiate_handshake`, sends `RequestKeyframe`, decodes incoming H.264 packets, and streams normalized input events.
 
 ### 2. Dual-Mode Host Operation
 
-When `remote-host` is started with both `--listen <ip:port>` and `--server <rdv:21116> --id <host_id>`:
+When `yukon-host` is started with both `--listen <ip:port>` and `--server <rdv:21116> --id <host_id>`:
 
 - The direct TCP listener (`net::run_direct_listener`) and the outbound rendezvous control task (`rendezvous::run_rendezvous_loop`) run as decoupled Tokio tasks.
 - The outbound task sends `RegisterHost` with discovered local/VPN interface endpoints, completes optional `--auth-hosts` Ed25519 authentication when challenged, answers `Ping` heartbeats with `Pong`, and reconnects with exponential backoff (`1s → 2s → 4s → 8s → 16s → 30s`, resetting to `1s` on successful registration).
 - Outbound rendezvous disconnects or backoff sleeps never interrupt active direct viewer sessions.
-- When `RelayRequest(session_token)` arrives on the control channel, `remote-host` spawns an independent outbound TCP socket to `--server`, sends `RelayBind(session_token)`, and hands the socket to the exact same `net::handle_viewer_session` used by direct connections.
+- When `RelayRequest(session_token)` arrives on the control channel, `yukon-host` spawns an independent outbound TCP socket to `--server`, sends `RelayBind(session_token)`, and hands the socket to the exact same `net::handle_viewer_session` used by direct connections.
 
 ### 3. Rendezvous Discovery and Zero-Copy Relay
 
-`rendezvous-server` maintains all state in memory with `DashMap` and zero external databases:
+`yukon-server` maintains all state in memory with `DashMap` and zero external databases:
 
 - `hosts: DashMap<String, HostRecord>` tracks advertised endpoints, control channel senders, and heartbeat timestamps. Hosts are evicted automatically on TCP disconnect or missed `Pong` deadlines (15 s cadence).
 - `pending_relays: DashMap<[u8; 16], PendingRelay>` pairs viewer and host sockets sharing a 16-byte `session_token` (30 s TTL cleanup).
-- Once both peers bind the same token, `rendezvous-server` removes the entry and executes `tokio::io::copy_bidirectional(&mut s1, &mut s2)`, acting as a blind zero-copy TCP bridge while viewer and host run full E2E encryption end to end.
+- Once both peers bind the same token, `yukon-server` removes the entry and executes `tokio::io::copy_bidirectional(&mut s1, &mut s2)`, acting as a blind zero-copy TCP bridge while viewer and host run full E2E encryption end to end.
 
 ### 4. Viewer Smart Connect (`--server --id`)
 
@@ -52,11 +52,11 @@ When `remote-host` is started with both `--listen <ip:port>` and `--server <rdv:
                                     run E2E handshake over blind zero-copy relay
 ```
 
-`remote-viewer --server <rdv> --list` sends `LookupHost("")`, prints the sorted online host IDs one per line, and exits cleanly.
+`yukon-viewer --server <rdv> --list` sends `LookupHost("")`, prints the sorted online host IDs one per line, and exits cleanly.
 
 ## Remote Host Capture, Encoding, and Input Pipeline
 
-The host isolates OS-specific code behind three `Send` traits in `crates/remote-host/src/platform/mod.rs`:
+The host isolates OS-specific code behind three `Send` traits in `crates/yukon-host/src/platform/mod.rs`:
 
 | Trait | Linux Backend (`platform/linux.rs`) | Windows Backend (`platform/windows.rs`) |
 | --- | --- | --- |
@@ -73,7 +73,7 @@ The host isolates OS-specific code behind three `Send` traits in `crates/remote-
 
 ## Native Viewer UI and Input Normalization
 
-`remote-viewer` runs the `winit` event loop on the main thread and bridges it to a background Tokio networking/decoding thread via `EventLoopProxy<ViewerEvent>` and an unbounded `mpsc` input channel:
+`yukon-viewer` runs the `winit` event loop on the main thread and bridges it to a background Tokio networking/decoding thread via `EventLoopProxy<ViewerEvent>` and an unbounded `mpsc` input channel:
 
 - **Video decoding (`video.rs`)**: `VideoDecoder` wraps static `openh264::decoder::Decoder` and converts decoded YUV420p planes to RGBA8 (`yuv420p_to_rgba`).
 - **Presentation (`ui.rs`)**: `softbuffer` blits each decoded frame to XRGB (`0x00RRGGBB`) inside a computed `VideoRect` preserving aspect ratio with black letterbox/pillarbox bars.

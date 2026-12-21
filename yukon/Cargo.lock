@@ -1365,19 +1365,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "proto"
-version = "0.1.0"
-dependencies = [
- "chacha20poly1305",
- "ed25519-dalek",
- "hkdf",
- "rand",
- "sha2",
- "tokio",
- "x25519-dalek",
-]
-
-[[package]]
 name = "quick-xml"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1462,42 +1449,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "580c875845b41ecb1564ad1ae4703044cef774145e3d7a94dc2b3fa7c97868fd"
 dependencies = [
  "bitflags 2.13.2",
-]
-
-[[package]]
-name = "remote-host"
-version = "0.1.0"
-dependencies = [
- "libc",
- "openh264",
- "proto",
- "rendezvous-server",
- "tokio",
- "windows",
- "x11rb",
-]
-
-[[package]]
-name = "remote-viewer"
-version = "0.1.0"
-dependencies = [
- "openh264",
- "proto",
- "remote-host",
- "rendezvous-server",
- "softbuffer",
- "tokio",
- "winit",
-]
-
-[[package]]
-name = "rendezvous-server"
-version = "0.1.0"
-dependencies = [
- "dashmap",
- "proto",
- "rand",
- "tokio",
 ]
 
 [[package]]
@@ -2514,6 +2465,55 @@ name = "xkeysym"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
+
+[[package]]
+name = "yukon-host"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "openh264",
+ "tokio",
+ "windows",
+ "x11rb",
+ "yukon-proto",
+ "yukon-server",
+]
+
+[[package]]
+name = "yukon-proto"
+version = "0.1.0"
+dependencies = [
+ "chacha20poly1305",
+ "ed25519-dalek",
+ "hkdf",
+ "rand",
+ "sha2",
+ "tokio",
+ "x25519-dalek",
+]
+
+[[package]]
+name = "yukon-server"
+version = "0.1.0"
+dependencies = [
+ "dashmap",
+ "rand",
+ "tokio",
+ "yukon-proto",
+]
+
+[[package]]
+name = "yukon-viewer"
+version = "0.1.0"
+dependencies = [
+ "openh264",
+ "softbuffer",
+ "tokio",
+ "winit",
+ "yukon-host",
+ "yukon-proto",
+ "yukon-server",
+]
 
 [[package]]
 name = "zerocopy"

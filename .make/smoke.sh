@@ -5,9 +5,9 @@ ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/yukon/target}"
 BIN_DIR="$TARGET_DIR/release"
 
-RDV_BIN="$BIN_DIR/rendezvous-server"
-HOST_BIN="$BIN_DIR/remote-host"
-VIEWER_BIN="$BIN_DIR/remote-viewer"
+RDV_BIN="$BIN_DIR/yukon-server"
+HOST_BIN="$BIN_DIR/yukon-host"
+VIEWER_BIN="$BIN_DIR/yukon-viewer"
 
 for bin in "$RDV_BIN" "$HOST_BIN" "$VIEWER_BIN"; do
     if [[ ! -x "$bin" ]]; then
@@ -37,18 +37,18 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-echo "==> Starting rendezvous-server on ephemeral loopback port..."
+echo "==> Starting yukon-server on ephemeral loopback port..."
 "$RDV_BIN" --bind 127.0.0.1:0 >"$TMP_DIR/rdv.log" 2>&1 &
 RDV_PID=$!
 
 RDV_ADDR=""
 for _ in $(seq 1 50); do
     if ! kill -0 "$RDV_PID" 2>/dev/null; then
-        echo "ERROR: rendezvous-server exited unexpectedly:" >&2
+        echo "ERROR: yukon-server exited unexpectedly:" >&2
         cat "$TMP_DIR/rdv.log" >&2
         exit 1
     fi
-    RDV_ADDR="$(sed -n 's/^rendezvous-server listening on \([^ ]*\).*/\1/p' "$TMP_DIR/rdv.log" | head -n 1)"
+    RDV_ADDR="$(sed -n 's/^yukon-server listening on \([^ ]*\).*/\1/p' "$TMP_DIR/rdv.log" | head -n 1)"
     if [[ -n "$RDV_ADDR" ]]; then
         break
     fi
@@ -56,13 +56,13 @@ for _ in $(seq 1 50); do
 done
 
 if [[ -z "$RDV_ADDR" ]]; then
-    echo "ERROR: Timed out waiting for rendezvous-server to bind:" >&2
+    echo "ERROR: Timed out waiting for yukon-server to bind:" >&2
     cat "$TMP_DIR/rdv.log" >&2
     exit 1
 fi
-echo "==> rendezvous-server listening on $RDV_ADDR"
+echo "==> yukon-server listening on $RDV_ADDR"
 
-echo "==> Starting remote-host (id=smoke-host)..."
+echo "==> Starting yukon-host (id=smoke-host)..."
 "$HOST_BIN" \
     --listen 127.0.0.1:0 \
     --server "$RDV_ADDR" \
@@ -70,12 +70,12 @@ echo "==> Starting remote-host (id=smoke-host)..."
     --key-dir "$TMP_DIR" >"$TMP_DIR/host.log" 2>&1 &
 HOST_PID=$!
 
-echo "==> Querying online hosts via remote-viewer --server $RDV_ADDR --list..."
+echo "==> Querying online hosts via yukon-viewer --server $RDV_ADDR --list..."
 FOUND=0
 LIST_OUT=""
 for _ in $(seq 1 50); do
     if ! kill -0 "$HOST_PID" 2>/dev/null; then
-        echo "ERROR: remote-host exited unexpectedly:" >&2
+        echo "ERROR: yukon-host exited unexpectedly:" >&2
         cat "$TMP_DIR/host.log" >&2
         exit 1
     fi
@@ -89,7 +89,7 @@ for _ in $(seq 1 50); do
 done
 
 if [[ "$FOUND" != "1" ]]; then
-    echo "ERROR: 'smoke-host' did not appear in remote-viewer --list output." >&2
+    echo "ERROR: 'smoke-host' did not appear in yukon-viewer --list output." >&2
     echo "--- viewer stdout ---" >&2
     printf '%s\n' "$LIST_OUT" >&2
     echo "--- viewer stderr ---" >&2
@@ -101,4 +101,4 @@ if [[ "$FOUND" != "1" ]]; then
     exit 1
 fi
 
-echo "==> Smoke test passed: remote-viewer --list discovered 'smoke-host'."
+echo "==> Smoke test passed: yukon-viewer --list discovered 'smoke-host'."

@@ -1,0 +1,183 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
+use yukon_host::net::{run_direct_listener, HostState, VideoFramePacket, ViewerCommand};
+use yukon_proto::{
+    configure_socket, initiate_handshake, load_or_generate_keypair, KeyEvent, MouseMove,
+    PacketType, SigningKey,
+};
+
+fn random_signing_key(label: &str) -> SigningKey {
+    let dir = std::env::temp_dir().join(format!(
+        "yukon_host_direct_test_{label}_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let key = load_or_generate_keypair(&dir, label).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    key
+}
+
+async fn wait_for_viewer_count(state: &HostState, expected: usize) {
+    timeout(Duration::from_secs(2), async {
+        while state.active_viewer_count() != expected {
+            state.viewer_notify.notified().await;
+        }
+    })
+    .await
+    .expect("timed out waiting for expected active_viewers count");
+}
+
+#[tokio::test]
+async fn test_direct_listener_authenticates_authorized_viewer() {
+    let viewer_key = random_signing_key("auth_viewer");
+    let mut allowed = HashSet::new();
+    allowed.insert(viewer_key.verifying_key().to_bytes());
+
+    let (state, mut cmd_rx) = HostState::new(allowed);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server_task = tokio::spawn(run_direct_listener(listener, Arc::clone(&state)));
+
+    let sock = TcpStream::connect(addr).await.unwrap();
+    configure_socket(&sock).unwrap();
+    let mut client = initiate_handshake(sock, &viewer_key).await.unwrap();
+
+    wait_for_viewer_count(&state, 1).await;
+
+    // Initial join should request a keyframe automatically.
+    let first_cmd = timeout(Duration::from_secs(1), cmd_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first_cmd, ViewerCommand::RequestKeyframe);
+
+    // Host broadcasts a video keyframe; viewer receives it encrypted.
+    state
+        .video_tx
+        .send(VideoFramePacket {
+            is_keyframe: true,
+            timestamp_us: 42_000,
+            data: vec![0x00, 0x00, 0x00, 0x01, 0x67],
+        })
+        .unwrap();
+
+    let (hdr, frame_bytes) = timeout(Duration::from_secs(1), client.recv_packet())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(hdr.msg_type, PacketType::VideoKeyframe);
+    assert_eq!(hdr.timestamp_us, 42_000);
+    assert_eq!(frame_bytes, vec![0x00, 0x00, 0x00, 0x01, 0x67]);
+
+    // Viewer sends MouseMove and KeyEvent; host command channel receives them.
+    let mv = MouseMove { x: 12345, y: 54321 };
+    client
+        .send_packet(PacketType::MouseMove, 10, &mv.encode())
+        .await
+        .unwrap();
+    let key = KeyEvent {
+        scancode: 0x001E,
+        state: 1,
+    };
+    client
+        .send_packet(PacketType::KeyEvent, 11, &key.encode())
+        .await
+        .unwrap();
+
+    assert_eq!(
+        timeout(Duration::from_secs(1), cmd_rx.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        ViewerCommand::MouseMove(mv)
+    );
+    assert_eq!(
+        timeout(Duration::from_secs(1), cmd_rx.recv())
+            .await
+            .unwrap()
+            .unwrap(),
+        ViewerCommand::KeyEvent(key)
+    );
+
+    // Viewer sends Ping; host echoes Pong.
+    client
+        .send_packet(PacketType::Ping, 99, b"hb")
+        .await
+        .unwrap();
+    let (pong_hdr, pong_body) = timeout(Duration::from_secs(1), client.recv_packet())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(pong_hdr.msg_type, PacketType::Pong);
+    assert_eq!(pong_body, b"hb");
+
+    drop(client);
+    wait_for_viewer_count(&state, 0).await;
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn test_direct_listener_rejects_unauthorized_viewer() {
+    let allowed_key = random_signing_key("allowed_only");
+    let intruder_key = random_signing_key("intruder");
+
+    let mut allowed = HashSet::new();
+    allowed.insert(allowed_key.verifying_key().to_bytes());
+
+    let (state, _cmd_rx) = HostState::new(allowed);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server_task = tokio::spawn(run_direct_listener(listener, Arc::clone(&state)));
+
+    let sock = TcpStream::connect(addr).await.unwrap();
+    configure_socket(&sock).unwrap();
+    let mut client = initiate_handshake(sock, &intruder_key).await.unwrap();
+
+    // Host must close the connection immediately upon rejecting the unauthorized key.
+    let recv_res = timeout(Duration::from_secs(1), client.recv_packet())
+        .await
+        .unwrap();
+    assert!(recv_res.is_err());
+    assert_eq!(state.active_viewer_count(), 0);
+
+    server_task.abort();
+}
+
+#[tokio::test]
+async fn test_active_viewers_counter_tracks_auth_lifecycle() {
+    let v1_key = random_signing_key("v1");
+    let v2_key = random_signing_key("v2");
+
+    let mut allowed = HashSet::new();
+    allowed.insert(v1_key.verifying_key().to_bytes());
+    allowed.insert(v2_key.verifying_key().to_bytes());
+
+    let (state, _cmd_rx) = HostState::new(allowed);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server_task = tokio::spawn(run_direct_listener(listener, Arc::clone(&state)));
+    assert_eq!(state.active_viewer_count(), 0);
+
+    let s1 = TcpStream::connect(addr).await.unwrap();
+    let c1 = initiate_handshake(s1, &v1_key).await.unwrap();
+    wait_for_viewer_count(&state, 1).await;
+
+    let s2 = TcpStream::connect(addr).await.unwrap();
+    let c2 = initiate_handshake(s2, &v2_key).await.unwrap();
+    wait_for_viewer_count(&state, 2).await;
+
+    drop(c1);
+    wait_for_viewer_count(&state, 1).await;
+
+    drop(c2);
+    wait_for_viewer_count(&state, 0).await;
+
+    server_task.abort();
+}

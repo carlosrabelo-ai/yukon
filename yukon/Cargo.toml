@@ -1,10 +1,10 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/proto",
-    "crates/rendezvous-server",
-    "crates/remote-host",
-    "crates/remote-viewer",
+    "crates/yukon-proto",
+    "crates/yukon-server",
+    "crates/yukon-host",
+    "crates/yukon-viewer",
 ]
 
 [workspace.package]

@@ -23,9 +23,9 @@ Gates:
 
 - `001` establishes the Cargo workspace (`yukon/`), release profile, root `README.md` / `README-PT.md` stubs, `LICENSE`, and runnable CLI skeletons for all 3 binaries before any feature spec.
 - `002` provides the `Makefile` and `.make/` build, test, lint, and dependency-audit harness before feature specs (`003`..`010`).
-- `003` and `004` lock the shared `proto` binary framing and pure-Rust E2E cryptography before network binaries (`005`..`009`).
-- `005` → `006` → `007` deliver the first end-to-end usable remote desktop slice (**direct IP-to-IP**: `remote-host --listen`, capture/encode/input, and `remote-viewer --ip`) before adding rendezvous/relay.
-- `008` and `009` add `rendezvous-server` (registration, lookup, zero-copy relay) and wire dual-mode host networking + viewer Smart Connect (400ms direct timeout → relay fallback, `--list`).
+- `003` and `004` lock the shared `yukon-proto` binary framing and pure-Rust E2E cryptography before network binaries (`005`..`009`).
+- `005` → `006` → `007` deliver the first end-to-end usable remote desktop slice (**direct IP-to-IP**: `yukon-host --listen`, capture/encode/input, and `yukon-viewer --ip`) before adding rendezvous/relay.
+- `008` and `009` add `yukon-server` (registration, lookup, zero-copy relay) and wire dual-mode host networking + viewer Smart Connect (400ms direct timeout → relay fallback, `--list`).
 - `010` validates release builds, cross-compilation (`musl`, Windows MinGW), and an end-to-end smoke test.
 - `011` is the final documentation spec; full bilingual `README.md` / `README-PT.md` depth and `docs/` guides wait until all code and tests (`001`..`010`) are `done`.
 

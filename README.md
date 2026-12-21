@@ -36,9 +36,9 @@ make release
 
 This produces three stripped release binaries under `yukon/target/release/`:
 
-- `rendezvous-server`
-- `remote-host`
-- `remote-viewer`
+- `yukon-server`
+- `yukon-host`
+- `yukon-viewer`
 
 ### Cross-Compilation
 
@@ -47,7 +47,7 @@ Static Linux (`musl`):
 ```bash
 rustup target add x86_64-unknown-linux-musl
 cargo build --manifest-path yukon/Cargo.toml --release --target x86_64-unknown-linux-musl --workspace
-# Or via helper target (pass e.g. "-p rendezvous-server" to .make/cross.sh musl if static X11 libs are absent):
+# Or via helper target (pass e.g. "-p yukon-server" to .make/cross.sh musl if static X11 libs are absent):
 make build-musl
 ```
 
@@ -64,17 +64,17 @@ make build-windows
 
 ### Direct IP-to-IP Mode
 
-1. Generate the viewer keypair on first run (or start `remote-viewer` once to print its public key) and append `viewer.pub` to the host's `authorized_keys` file.
+1. Generate the viewer keypair on first run (or start `yukon-viewer` once to print its public key) and append `viewer.pub` to the host's `authorized_keys` file.
 2. Start the host agent on the target machine:
 
 ```bash
-remote-host --listen 0.0.0.0:21118 --fps 30 --bitrate 2000000
+yukon-host --listen 0.0.0.0:21118 --fps 30 --bitrate 2000000
 ```
 
 3. Connect directly from the viewer:
 
 ```bash
-remote-viewer --ip 192.168.1.50:21118
+yukon-viewer --ip 192.168.1.50:21118
 ```
 
 ### Rendezvous and Zero-Copy Relay
@@ -82,32 +82,32 @@ remote-viewer --ip 192.168.1.50:21118
 1. Start the rendezvous server on a reachable machine (optionally restricting which hosts may register via `--auth-hosts`):
 
 ```bash
-rendezvous-server --bind 0.0.0.0:21116
+yukon-server --bind 0.0.0.0:21116
 # With host Ed25519 allowlist:
-rendezvous-server --bind 0.0.0.0:21116 --auth-hosts /etc/yukon/auth_hosts
+yukon-server --bind 0.0.0.0:21116 --auth-hosts /etc/yukon/auth_hosts
 ```
 
-2. Run `remote-host` in dual mode so it serves direct LAN/VPN viewers while staying registered on the rendezvous server (with automatic 1 s–30 s exponential backoff):
+2. Run `yukon-host` in dual mode so it serves direct LAN/VPN viewers while staying registered on the rendezvous server (with automatic 1 s–30 s exponential backoff):
 
 ```bash
-remote-host --listen 0.0.0.0:21118 --server 203.0.113.10:21116 --id office-pc
+yukon-host --listen 0.0.0.0:21118 --server 203.0.113.10:21116 --id office-pc
 ```
 
 3. List online hosts registered on the rendezvous server:
 
 ```bash
-remote-viewer --server 203.0.113.10:21116 --list
+yukon-viewer --server 203.0.113.10:21116 --list
 ```
 
 4. Connect with Smart Connect (attempts direct TCP for 400 ms and falls back automatically to zero-copy relay):
 
 ```bash
-remote-viewer --server 203.0.113.10:21116 --id office-pc
+yukon-viewer --server 203.0.113.10:21116 --id office-pc
 ```
 
 ### Local Viewer Shortcuts
 
-These shortcuts are intercepted locally by `remote-viewer` and are never forwarded to the remote host:
+These shortcuts are intercepted locally by `yukon-viewer` and are never forwarded to the remote host:
 
 - `Ctrl + Alt + Shift + Q` — close the session and exit cleanly
 - `Ctrl + Alt + Shift + F` — toggle borderless fullscreen mode
@@ -116,23 +116,23 @@ These shortcuts are intercepted locally by `remote-viewer` and are never forward
 
 Yukon uses zero-config Ed25519 key files stored in the directory passed to `--key-dir` (default: current working directory `.`):
 
-- `host.key` / `host.pub` — generated automatically on first run by `remote-host` (private key permissions set to `0600` on Unix)
-- `viewer.key` / `viewer.pub` — generated automatically on first run by `remote-viewer` (private key permissions set to `0600` on Unix)
-- `authorized_keys` — one 64-character hex Ed25519 public key per line (blank lines and `#` comments ignored); read by `remote-host` (`--authorized-keys <file>`) and optionally by `rendezvous-server` (`--auth-hosts <file>`)
+- `host.key` / `host.pub` — generated automatically on first run by `yukon-host` (private key permissions set to `0600` on Unix)
+- `viewer.key` / `viewer.pub` — generated automatically on first run by `yukon-viewer` (private key permissions set to `0600` on Unix)
+- `authorized_keys` — one 64-character hex Ed25519 public key per line (blank lines and `#` comments ignored); read by `yukon-host` (`--authorized-keys <file>`) and optionally by `yukon-server` (`--auth-hosts <file>`)
 
-Host authentication is fail-closed: if `authorized_keys` is missing or empty, `remote-host` rejects every viewer connection.
+Host authentication is fail-closed: if `authorized_keys` is missing or empty, `yukon-host` rejects every viewer connection.
 
 ## Project Layout
 
 ```text
 yukon/
-├── crates/proto/              # Shared binary framing, payloads, and pure-Rust E2E crypto
-├── crates/rendezvous-server/  # Stateless DashMap registry and zero-copy TCP relay binary
-├── crates/remote-host/        # Screen capture, H.264 encoder, input injector, and host agent
-└── crates/remote-viewer/      # Native winit + softbuffer UI, OpenH264 decoder, and Smart Connect
-.make/                         # Build, test, quality, cross-compilation, and smoke scripts
-docs/                          # Technical guides (docs/protocol.md, docs/architecture.md)
-Makefile                       # Top-level task orchestrator
+├── crates/yukon-proto/   # Shared binary framing, payloads, and pure-Rust E2E crypto
+├── crates/yukon-server/  # Stateless DashMap registry and zero-copy TCP relay binary
+├── crates/yukon-host/    # Screen capture, H.264 encoder, input injector, and host agent
+└── crates/yukon-viewer/  # Native winit + softbuffer UI, OpenH264 decoder, and Smart Connect
+.make/                    # Build, test, quality, cross-compilation, and smoke scripts
+docs/                     # Technical guides (docs/protocol.md, docs/architecture.md)
+Makefile                  # Top-level task orchestrator
 ```
 
 See [Protocol & Cryptography](docs/protocol.md) and [System Architecture](docs/architecture.md) for wire-level and internal design details.

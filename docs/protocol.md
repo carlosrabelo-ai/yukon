@@ -1,10 +1,10 @@
 # Yukon Wire Protocol and Cryptography
 
-This document specifies the binary wire format, packet discriminators, payload encodings, and end-to-end (E2E) cryptographic handshake implemented in `yukon/crates/proto`.
+This document specifies the binary wire format, packet discriminators, payload encodings, and end-to-end (E2E) cryptographic handshake implemented in `yukon/crates/yukon-proto`.
 
 ## Transport Assumptions
 
-- All connections use TCP with `TCP_NODELAY = true` (`proto::configure_socket`) to eliminate Nagle latency on interactive mouse, keyboard, and video frames.
+- All connections use TCP with `TCP_NODELAY = true` (`yukon_proto::configure_socket`) to eliminate Nagle latency on interactive mouse, keyboard, and video frames.
 - Multi-byte integers are encoded in **Little-Endian (LE)** byte order.
 - Maximum payload length is capped at **16 MiB** (`16 * 1024 * 1024` bytes) to bound memory allocation on untrusted input.
 
@@ -99,4 +99,4 @@ Once the handshake succeeds, the TCP stream upgrades to `EncryptedStream` using 
 - Each direction maintains an independent strictly monotonic `u64` counter starting at `0`, encoded into a 12-byte nonce as `[0, 0, 0, 0] || counter.to_le_bytes()`. Overflowing `u64::MAX` terminates the session (`NonceOverflow`).
 - The 10-byte plaintext `FrameHeader` (with `payload_len = plaintext.len() + 16`) is bound as **Associated Authenticated Data (AAD)**, preventing header tampering, truncation, or packet-type substitution.
 - The encrypted body is `ciphertext || poly1305_tag (16B)`. Any tampered header byte, ciphertext byte, or reordered packet fails authentication and closes the connection.
-- Over a relayed connection, `rendezvous-server` bridges raw bytes via `tokio::io::copy_bidirectional` and never sees plaintext video or input payloads.
+- Over a relayed connection, `yukon-server` bridges raw bytes via `tokio::io::copy_bidirectional` and never sees plaintext video or input payloads.

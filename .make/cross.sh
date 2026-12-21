@@ -14,8 +14,8 @@ Targets:
 
 Prerequisites:
   - musl:    rustup target add x86_64-unknown-linux-musl
-             musl-tools (musl-gcc); static X11 libs if building remote-host/remote-viewer
-             (pass e.g. "-p rendezvous-server" to build only the static relay server)
+             musl-tools (musl-gcc); static X11 libs if building yukon-host/yukon-viewer
+             (pass e.g. "-p yukon-server" to build only the static relay server)
   - windows: rustup target add x86_64-pc-windows-gnu
              mingw-w64 (x86_64-w64-mingw32-gcc, x86_64-w64-mingw32-g++)
 EOF
