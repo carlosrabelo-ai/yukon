@@ -24,3 +24,6 @@ windows = { version = "0.58", features = [
     "Win32_System_Com",
     "Win32_UI_Input_KeyboardAndMouse",
 ] }
+
+[dev-dependencies]
+rendezvous-server = { path = "../rendezvous-server" }

@@ -10,7 +10,7 @@ use tokio::net::TcpStream;
 use tokio::time;
 
 use crate::config::RendezvousConfig;
-use crate::net::HostState;
+use crate::net::{handle_viewer_session, HostState};
 
 /// Initial reconnect delay after an outbound rendezvous failure.
 pub const BACKOFF_INITIAL: Duration = Duration::from_secs(1);
@@ -207,7 +207,7 @@ async fn run_single_session(
     config: &RendezvousConfig,
     listen_addr: SocketAddr,
     signing_key: &SigningKey,
-    _state: &Arc<HostState>,
+    state: &Arc<HostState>,
     backoff: &mut ExponentialBackoff,
 ) -> Result<(), ProtoError> {
     let mut stream = TcpStream::connect(config.server).await?;
@@ -257,11 +257,32 @@ async fn run_single_session(
                     .await?;
             }
             PacketType::RelayRequest => {
-                let _token = RelayToken::decode(&body)?;
+                let token = RelayToken::decode(&body)?;
+                spawn_relay_tunnel(config.server, token, Arc::clone(state));
             }
             _ => {}
         }
     }
+}
+
+/// Spawns an outbound TCP connection to `server`, sends `RelayBind`, and runs `handle_viewer_session`.
+pub fn spawn_relay_tunnel(server: SocketAddr, token: RelayToken, state: Arc<HostState>) {
+    tokio::spawn(async move {
+        let mut stream = match TcpStream::connect(server).await {
+            Ok(s) => s,
+            Err(_) => return,
+        };
+        if configure_socket(&stream).is_err() {
+            return;
+        }
+        if write_raw_frame(&mut stream, PacketType::RelayBind, 0, &token.encode())
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let _ = handle_viewer_session(stream, state).await;
+    });
 }
 
 #[cfg(test)]

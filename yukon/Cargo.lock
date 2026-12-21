@@ -1471,6 +1471,7 @@ dependencies = [
  "libc",
  "openh264",
  "proto",
+ "rendezvous-server",
  "tokio",
  "windows",
  "x11rb",
