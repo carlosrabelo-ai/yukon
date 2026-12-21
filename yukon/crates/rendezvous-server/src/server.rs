@@ -2,10 +2,12 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dashmap::mapref::entry::Entry;
 use proto::{
     accept_handshake, configure_socket, read_raw_frame, write_raw_frame, EncryptedStream,
     FrameHeader, LookupHost, LookupResult, PacketType, ProtoError, RegisterHost, RelayToken,
 };
+use tokio::io::copy_bidirectional;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::time::{self, MissedTickBehavior};
@@ -161,7 +163,73 @@ pub async fn handle_connection(
             let lookup = LookupHost::decode(&body)?;
             handle_lookup_host(&mut stream, header.timestamp_us, lookup, &state).await
         }
+        PacketType::RelayBind => {
+            let relay = RelayToken::decode(&body)?;
+            handle_relay_bind(stream, relay.session_token, &state).await
+        }
         _ => Ok(()),
+    }
+}
+
+async fn handle_relay_bind(
+    stream: TcpStream,
+    token: [u8; 16],
+    state: &ServerState,
+) -> Result<(), ProtoError> {
+    enum RelayAction {
+        Bridge(TcpStream, TcpStream),
+        NotifyHost(String),
+        Parked,
+        NotFound,
+    }
+
+    let action = match state.pending_relays.entry(token) {
+        Entry::Occupied(mut occ) => {
+            if occ.get().parked_stream.is_some() {
+                let mut pending = occ.remove();
+                match pending.parked_stream.take() {
+                    Some(first) => RelayAction::Bridge(first, stream),
+                    None => RelayAction::NotFound,
+                }
+            } else {
+                occ.get_mut().parked_stream = Some(stream);
+                if !occ.get().relay_requested {
+                    occ.get_mut().relay_requested = true;
+                    RelayAction::NotifyHost(occ.get().host_id.clone())
+                } else {
+                    RelayAction::Parked
+                }
+            }
+        }
+        Entry::Vacant(_) => RelayAction::NotFound,
+    };
+
+    match action {
+        RelayAction::Bridge(mut s1, mut s2) => {
+            let _ = copy_bidirectional(&mut s1, &mut s2).await;
+            Ok(())
+        }
+        RelayAction::NotifyHost(host_id) => {
+            let control_tx = state.hosts.get(&host_id).map(|h| h.control_tx.clone());
+            match control_tx {
+                Some(tx) => {
+                    if tx
+                        .send(RelayToken {
+                            session_token: token,
+                        })
+                        .await
+                        .is_err()
+                    {
+                        state.pending_relays.remove(&token);
+                    }
+                }
+                None => {
+                    state.pending_relays.remove(&token);
+                }
+            }
+            Ok(())
+        }
+        RelayAction::Parked | RelayAction::NotFound => Ok(()),
     }
 }
 

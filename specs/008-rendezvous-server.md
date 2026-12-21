@@ -1,6 +1,6 @@
 # 008 — Rendezvous server
 
-- Status: `implementing`
+- Status: `done`
 - Depends on: `003`, `004`
 
 ## Goal
@@ -60,4 +60,4 @@ Check a box only in the change that implements that task. One change implements 
 - [x] 008.1 Implement `DashMap` registry and CLI — parse `--bind` and `--auth-hosts`, create `ServerState` in `crates/rendezvous-server/src/state.rs`.
 - [x] 008.2 Implement host registration and heartbeat eviction — handle `RegisterHost`, optional Ed25519 auth via `--auth-hosts`, `Ping`/`Pong`, and disconnect cleanup.
 - [x] 008.3 Implement `LookupHost` and `--list` — handle lookup by `host_id` and empty-id enumeration returning `LookupResult`.
-- [ ] 008.4 Implement zero-copy relay — handle `RelayRequest` / `RelayBind` pairing and `tokio::io::copy_bidirectional`, plus integration tests in `tests/server_integration.rs`.
+- [x] 008.4 Implement zero-copy relay — handle `RelayRequest` / `RelayBind` pairing and `tokio::io::copy_bidirectional`, plus integration tests in `tests/server_integration.rs`.
