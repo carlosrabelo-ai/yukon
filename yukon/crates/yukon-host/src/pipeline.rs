@@ -13,15 +13,48 @@ pub fn dispatch_viewer_command(
     injector: &mut dyn InputInjector,
     keyframe_flag: &AtomicBool,
 ) -> Result<(), HostError> {
+    let allow_all = AtomicBool::new(true);
+    dispatch_viewer_command_gated(cmd, injector, keyframe_flag, &allow_all)
+}
+
+/// Dispatches a viewer command while honoring the live `allow_input` view-only gate.
+///
+/// `RequestKeyframe` is always honored even when `allow_input` is `false`.
+pub fn dispatch_viewer_command_gated(
+    cmd: ViewerCommand,
+    injector: &mut dyn InputInjector,
+    keyframe_flag: &AtomicBool,
+    allow_input: &AtomicBool,
+) -> Result<(), HostError> {
     match cmd {
         ViewerCommand::RequestKeyframe => {
             keyframe_flag.store(true, Ordering::SeqCst);
             Ok(())
         }
-        ViewerCommand::MouseMove(mv) => injector.mouse_move(mv.x, mv.y),
-        ViewerCommand::MouseButton(btn) => injector.mouse_button(btn.button, btn.state != 0),
-        ViewerCommand::MouseScroll(sc) => injector.mouse_scroll(sc.dx, sc.dy),
-        ViewerCommand::KeyEvent(key) => injector.key_event(key.scancode, key.state != 0),
+        ViewerCommand::MouseMove(mv) => {
+            if !allow_input.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            injector.mouse_move(mv.x, mv.y)
+        }
+        ViewerCommand::MouseButton(btn) => {
+            if !allow_input.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            injector.mouse_button(btn.button, btn.state != 0)
+        }
+        ViewerCommand::MouseScroll(sc) => {
+            if !allow_input.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            injector.mouse_scroll(sc.dx, sc.dy)
+        }
+        ViewerCommand::KeyEvent(key) => {
+            if !allow_input.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            injector.key_event(key.scancode, key.state != 0)
+        }
     }
 }
 
@@ -30,9 +63,12 @@ pub async fn run_input_loop(
     mut cmd_rx: mpsc::Receiver<ViewerCommand>,
     mut injector: Box<dyn InputInjector>,
     keyframe_flag: Arc<AtomicBool>,
+    allow_input: Arc<AtomicBool>,
 ) {
     while let Some(cmd) = cmd_rx.recv().await {
-        if let Err(err) = dispatch_viewer_command(cmd, injector.as_mut(), &keyframe_flag) {
+        if let Err(err) =
+            dispatch_viewer_command_gated(cmd, injector.as_mut(), &keyframe_flag, &allow_input)
+        {
             eprintln!("yukon-host: input dispatch error: {err}");
         }
     }
@@ -136,7 +172,7 @@ mod tests {
     use tokio::time::timeout;
     use yukon_proto::{KeyEvent, MouseButton, MouseMove, MouseScroll};
 
-    use super::{dispatch_viewer_command, run_capture_loop};
+    use super::{dispatch_viewer_command, dispatch_viewer_command_gated, run_capture_loop};
     use crate::net::{HostState, ViewerCommand};
     use crate::platform::openh264_enc::OpenH264Encoder;
     use crate::platform::{CapturedFrame, HostError, InputInjector, ScreenCapturer};
@@ -327,5 +363,75 @@ mod tests {
         assert_eq!(injector.buttons, vec![(1, true)]);
         assert_eq!(injector.scrolls, vec![(-120, 120)]);
         assert_eq!(injector.keys, vec![(0x001E, true)]);
+    }
+
+    #[test]
+    fn test_input_dispatch_respects_view_only_gate_while_allowing_keyframe() {
+        let mut injector = RecordingInjector::default();
+        let kf = AtomicBool::new(false);
+        let allow_input = AtomicBool::new(false);
+
+        // View-only mode must drop mouse and keyboard events but still honor RequestKeyframe.
+        dispatch_viewer_command_gated(
+            ViewerCommand::RequestKeyframe,
+            &mut injector,
+            &kf,
+            &allow_input,
+        )
+        .unwrap();
+        assert!(kf.load(Ordering::SeqCst));
+
+        dispatch_viewer_command_gated(
+            ViewerCommand::MouseMove(MouseMove { x: 100, y: 200 }),
+            &mut injector,
+            &kf,
+            &allow_input,
+        )
+        .unwrap();
+        dispatch_viewer_command_gated(
+            ViewerCommand::MouseButton(MouseButton {
+                button: 1,
+                state: 1,
+            }),
+            &mut injector,
+            &kf,
+            &allow_input,
+        )
+        .unwrap();
+        dispatch_viewer_command_gated(
+            ViewerCommand::MouseScroll(MouseScroll { dx: 0, dy: 120 }),
+            &mut injector,
+            &kf,
+            &allow_input,
+        )
+        .unwrap();
+        dispatch_viewer_command_gated(
+            ViewerCommand::KeyEvent(KeyEvent {
+                scancode: 30,
+                state: 1,
+            }),
+            &mut injector,
+            &kf,
+            &allow_input,
+        )
+        .unwrap();
+        assert!(injector.moves.is_empty());
+        assert!(injector.buttons.is_empty());
+        assert!(injector.scrolls.is_empty());
+        assert!(injector.keys.is_empty());
+
+        // Enabling input live allows subsequent events through immediately.
+        allow_input.store(true, Ordering::SeqCst);
+        dispatch_viewer_command_gated(
+            ViewerCommand::KeyEvent(KeyEvent {
+                scancode: 30,
+                state: 1,
+            }),
+            &mut injector,
+            &kf,
+            &allow_input,
+        )
+        .unwrap();
+        assert_eq!(injector.keys, vec![(30, true)]);
     }
 }

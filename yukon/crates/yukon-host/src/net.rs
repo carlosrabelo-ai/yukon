@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::io;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -34,6 +34,7 @@ pub struct HostState {
     pub auth_policy: Arc<HostAuthPolicy>,
     pub auth_failure_delay: Duration,
     pub active_viewers: Arc<AtomicUsize>,
+    pub allow_input: Arc<AtomicBool>,
     pub viewer_notify: Arc<Notify>,
     pub video_tx: broadcast::Sender<VideoFramePacket>,
     pub cmd_tx: mpsc::Sender<ViewerCommand>,
@@ -64,6 +65,7 @@ impl HostState {
             auth_policy: Arc::new(auth_policy),
             auth_failure_delay,
             active_viewers: Arc::new(AtomicUsize::new(0)),
+            allow_input: Arc::new(AtomicBool::new(true)),
             viewer_notify: Arc::new(Notify::new()),
             video_tx,
             cmd_tx,
@@ -75,6 +77,17 @@ impl HostState {
     #[must_use]
     pub fn active_viewer_count(&self) -> usize {
         self.active_viewers.load(Ordering::SeqCst)
+    }
+
+    /// Enables or disables forwarding remote mouse and keyboard events to the host OS.
+    pub fn set_allow_input(&self, allow: bool) {
+        self.allow_input.store(allow, Ordering::SeqCst);
+    }
+
+    /// Returns whether remote mouse and keyboard input injection is currently enabled.
+    #[must_use]
+    pub fn is_input_allowed(&self) -> bool {
+        self.allow_input.load(Ordering::SeqCst)
     }
 }
 

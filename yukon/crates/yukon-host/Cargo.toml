@@ -6,6 +6,9 @@ license.workspace = true
 
 [dependencies]
 openh264 = "0.9"
+rand = "0.8"
+rpassword = "7"
+sha2 = "0.10"
 yukon-proto = { path = "../yukon-proto" }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 
