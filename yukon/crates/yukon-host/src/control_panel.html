@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Yukon Host Control Panel</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .wrap {
+      max-width: 720px;
+      margin: 0 auto;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 20px;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    h1 {
+      margin: 0;
+      font-size: 1.4rem;
+      letter-spacing: 0.01em;
+    }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      background: rgba(34, 197, 94, 0.15);
+      color: var(--ok);
+      border: 1px solid rgba(34, 197, 94, 0.4);
+    }
+    .badge.offline {
+      background: rgba(239, 68, 68, 0.15);
+      color: var(--danger);
+      border-color: rgba(239, 68, 68, 0.4);
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: currentColor;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 18px 20px;
+      margin-bottom: 16px;
+    }
+    .card h2 {
+      margin: 0 0 12px 0;
+      font-size: 1rem;
+      color: var(--accent);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 12px;
+    }
+    .stat {
+      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 12px;
+    }
+    .stat .label {
+      font-size: 0.75rem;
+      color: var(--muted);
+      text-transform: uppercase;
+    }
+    .stat .value {
+      font-size: 1rem;
+      font-weight: 600;
+      margin-top: 2px;
+      word-break: break-all;
+    }
+    .row {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+      margin-top: 10px;
+    }
+    label {
+      font-size: 0.9rem;
+      color: var(--muted);
+      display: block;
+      margin-bottom: 6px;
+    }
+    select, input[type="password"], input[type="text"] {
+      background: var(--bg);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 9px 12px;
+      font-size: 0.95rem;
+      min-width: 220px;
+      flex: 1;
+    }
+    button {
+      background: var(--accent);
+      color: #082f49;
+      border: none;
+      border-radius: 8px;
+      padding: 9px 16px;
+      font-size: 0.95rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    button.secondary {
+      background: transparent;
+      color: var(--text);
+      border: 1px solid var(--border);
+    }
+    button.danger {
+      background: var(--danger);
+      color: #fff;
+    }
+    .toggle-group {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .toggle-btn {
+      flex: 1;
+      min-width: 200px;
+      padding: 12px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: rgba(15, 23, 42, 0.55);
+      color: var(--text);
+      text-align: left;
+    }
+    .toggle-btn.active {
+      border-color: var(--accent);
+      background: rgba(56, 189, 248, 0.14);
+      color: var(--text);
+    }
+    .toggle-btn small {
+      display: block;
+      color: var(--muted);
+      font-weight: 400;
+      margin-top: 2px;
+    }
+    .msg {
+      margin-top: 10px;
+      font-size: 0.9rem;
+      min-height: 1.2em;
+    }
+    .msg.err { color: var(--danger); }
+    .msg.ok { color: var(--ok); }
+    .note {
+      font-size: 0.82rem;
+      color: var(--muted);
+      margin-top: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Yukon Host Control Panel</h1>
+      <span id="status-badge" class="badge"><span class="dot"></span><span id="status-text">Connecting...</span></span>
+    </header>
+
+    <section class="card">
+      <h2>Live Status</h2>
+      <div class="grid">
+        <div class="stat"><div class="label">Listening</div><div class="value" id="st-listen">-</div></div>
+        <div class="stat"><div class="label">Active Viewers</div><div class="value" id="st-viewers">0</div></div>
+        <div class="stat"><div class="label">Capture Backend</div><div class="value" id="st-backend">-</div></div>
+        <div class="stat"><div class="label">Resolution</div><div class="value" id="st-res">-</div></div>
+        <div class="stat"><div class="label">Mode</div><div class="value" id="st-mode">-</div></div>
+        <div class="stat"><div class="label">Rendezvous ID</div><div class="value" id="st-rdv">direct only</div></div>
+      </div>
+      <div class="note">Closing this browser tab never stops <code>yukon-host</code>.</div>
+    </section>
+
+    <section class="card" id="auth-card">
+      <h2>Administrator Access</h2>
+      <div id="auth-locked">
+        <label for="admin-pw">Unlock with Admin Password</label>
+        <div class="row">
+          <input id="admin-pw" type="password" autocomplete="current-password" placeholder="Administrator password" />
+          <button id="btn-unlock" type="button">Unlock</button>
+        </div>
+      </div>
+      <div id="auth-unlocked" style="display:none;">
+        <div class="row" style="justify-content: space-between;">
+          <span id="auth-state-label">Administrator controls unlocked.</span>
+          <button id="btn-logout" class="secondary" type="button">Lock</button>
+        </div>
+      </div>
+      <div id="auth-msg" class="msg"></div>
+    </section>
+
+    <section class="card">
+      <h2>Display &amp; Input Controls</h2>
+      <div>
+        <label for="monitor-select">Active Monitor</label>
+        <div class="row">
+          <select id="monitor-select" disabled></select>
+          <button id="btn-apply-monitor" type="button" disabled>Switch Monitor</button>
+        </div>
+      </div>
+      <div style="margin-top: 16px;">
+        <label>Remote Input Mode</label>
+        <div class="toggle-group">
+          <button id="btn-view-only" class="toggle-btn" type="button" disabled>
+            View-Only
+            <small>Viewers can see the screen; mouse &amp; keyboard blocked</small>
+          </button>
+          <button id="btn-remote-control" class="toggle-btn" type="button" disabled>
+            Allow Keyboard &amp; Mouse Control
+            <small>Viewers can interact with the host desktop</small>
+          </button>
+        </div>
+      </div>
+      <div style="margin-top: 16px;">
+        <label for="viewer-pw">Rotate Viewer Password (optional)</label>
+        <div class="row">
+          <input id="viewer-pw" type="password" autocomplete="new-password" placeholder="New viewer session password" disabled />
+          <button id="btn-rotate-pw" class="secondary" type="button" disabled>Update Password</button>
+        </div>
+      </div>
+      <div id="ctrl-msg" class="msg"></div>
+    </section>
+
+    <section class="card">
+      <h2>Service Control</h2>
+      <div class="row" style="justify-content: space-between;">
+        <span class="note" style="margin:0;">Requires administrator authentication to stop the running host service.</span>
+        <button id="btn-shutdown" class="danger" type="button" disabled>Stop Host Service</button>
+      </div>
+      <div id="shutdown-msg" class="msg"></div>
+    </section>
+  </div>
+
+  <script>
+    let lastStatus = null;
+
+    function setMsg(id, text, kind) {
+      const el = document.getElementById(id);
+      el.textContent = text || "";
+      el.className = "msg" + (kind ? " " + kind : "");
+    }
+
+    function canMutate(st) {
+      if (!st) return false;
+      if (st.admin_protected) return !!st.authenticated;
+      return !st.managed;
+    }
+
+    function renderStatus(st) {
+      lastStatus = st;
+      const badge = document.getElementById("status-badge");
+      badge.classList.remove("offline");
+      document.getElementById("status-text").textContent = "Running";
+      document.getElementById("st-listen").textContent = st.listening || "-";
+      document.getElementById("st-viewers").textContent = String(st.active_viewers ?? 0);
+      document.getElementById("st-backend").textContent = st.capture_backend || "none";
+      document.getElementById("st-mode").textContent = st.managed ? "managed" : "interactive";
+      document.getElementById("st-rdv").textContent = st.rendezvous_id || "direct only";
+
+      let resText = "-";
+      if (Array.isArray(st.monitors) && st.monitors.length > 0) {
+        const idx = parseInt(st.selected_monitor, 10);
+        const active = Number.isInteger(idx) ? st.monitors.find(m => m.index === idx) : st.monitors[0];
+        if (active) {
+          resText = active.width + "x" + active.height;
+        }
+      }
+      document.getElementById("st-res").textContent = resText;
+
+      const select = document.getElementById("monitor-select");
+      const prevVal = select.value;
+      const options = [];
+      if (Array.isArray(st.monitors)) {
+        for (const m of st.monitors) {
+          options.push({ value: String(m.index), label: "#" + m.index + " — " + m.name + " (" + m.width + "x" + m.height + ")" });
+        }
+      }
+      if (st.capture_backend === "x11") {
+        options.push({ value: "all", label: "All monitors (virtual desktop)" });
+      }
+      if (options.length === 0) {
+        options.push({ value: String(st.selected_monitor || "0"), label: "Monitor " + (st.selected_monitor || "0") });
+      }
+      const sig = options.map(o => o.value + "|" + o.label).join(";");
+      if (select.dataset.sig !== sig) {
+        select.innerHTML = "";
+        for (const opt of options) {
+          const el = document.createElement("option");
+          el.value = opt.value;
+          el.textContent = opt.label;
+          select.appendChild(el);
+        }
+        select.dataset.sig = sig;
+      }
+      if (document.activeElement !== select) {
+        select.value = String(st.selected_monitor ?? prevVal ?? "0");
+      }
+
+      const unlocked = canMutate(st);
+      document.getElementById("auth-locked").style.display = st.admin_protected && !st.authenticated ? "block" : "none";
+      document.getElementById("auth-unlocked").style.display = (!st.admin_protected || st.authenticated) ? "block" : "none";
+      document.getElementById("btn-logout").style.display = st.admin_protected && st.authenticated ? "inline-block" : "none";
+      document.getElementById("auth-state-label").textContent = st.admin_protected
+        ? "Administrator controls unlocked."
+        : (st.managed
+            ? "Managed mode requires an admin password configured on the host."
+            : "Local loopback access enabled (no admin password configured).");
+
+      select.disabled = !unlocked;
+      document.getElementById("btn-apply-monitor").disabled = !unlocked;
+      document.getElementById("btn-view-only").disabled = !unlocked;
+      document.getElementById("btn-remote-control").disabled = !unlocked;
+      document.getElementById("viewer-pw").disabled = !unlocked;
+      document.getElementById("btn-rotate-pw").disabled = !unlocked;
+      document.getElementById("btn-shutdown").disabled = !unlocked;
+
+      document.getElementById("btn-view-only").classList.toggle("active", !st.allow_input);
+      document.getElementById("btn-remote-control").classList.toggle("active", !!st.allow_input);
+    }
+
+    async function refreshStatus() {
+      try {
+        const res = await fetch("/api/status", { credentials: "same-origin" });
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const st = await res.json();
+        renderStatus(st);
+      } catch (err) {
+        const badge = document.getElementById("status-badge");
+        badge.classList.add("offline");
+        document.getElementById("status-text").textContent = "Disconnected";
+      }
+    }
+
+    async function postJson(path, body) {
+      const res = await fetch(path, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body || {})
+      });
+      let data = {};
+      try { data = await res.json(); } catch (_) {}
+      return { ok: res.ok, status: res.status, data };
+    }
+
+    document.getElementById("btn-unlock").addEventListener("click", async () => {
+      const pwInput = document.getElementById("admin-pw");
+      setMsg("auth-msg", "Verifying...", "");
+      const { ok, data } = await postJson("/api/auth", { password: pwInput.value });
+      pwInput.value = "";
+      if (ok) {
+        setMsg("auth-msg", "Unlocked.", "ok");
+        await refreshStatus();
+      } else {
+        setMsg("auth-msg", data.error || "Authentication failed.", "err");
+      }
+    });
+
+    document.getElementById("admin-pw").addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") document.getElementById("btn-unlock").click();
+    });
+
+    document.getElementById("btn-logout").addEventListener("click", async () => {
+      await postJson("/api/logout", {});
+      setMsg("auth-msg", "Locked.", "");
+      await refreshStatus();
+    });
+
+    document.getElementById("btn-apply-monitor").addEventListener("click", async () => {
+      const sel = document.getElementById("monitor-select").value;
+      const { ok, data } = await postJson("/api/config", { selected_monitor: sel });
+      if (ok) {
+        renderStatus(data);
+        setMsg("ctrl-msg", "Monitor switched to " + sel + ".", "ok");
+      } else {
+        setMsg("ctrl-msg", data.error || "Failed to switch monitor.", "err");
+      }
+    });
+
+    document.getElementById("btn-view-only").addEventListener("click", async () => {
+      const { ok, data } = await postJson("/api/config", { allow_input: false });
+      if (ok) {
+        renderStatus(data);
+        setMsg("ctrl-msg", "View-only mode enabled (remote input blocked).", "ok");
+      } else {
+        setMsg("ctrl-msg", data.error || "Failed to update input mode.", "err");
+      }
+    });
+
+    document.getElementById("btn-remote-control").addEventListener("click", async () => {
+      const { ok, data } = await postJson("/api/config", { allow_input: true });
+      if (ok) {
+        renderStatus(data);
+        setMsg("ctrl-msg", "Remote keyboard & mouse control enabled.", "ok");
+      } else {
+        setMsg("ctrl-msg", data.error || "Failed to update input mode.", "err");
+      }
+    });
+
+    document.getElementById("btn-rotate-pw").addEventListener("click", async () => {
+      const pwInput = document.getElementById("viewer-pw");
+      const val = pwInput.value.trim();
+      if (!val) {
+        setMsg("ctrl-msg", "Enter a non-empty viewer password first.", "err");
+        return;
+      }
+      const { ok, data } = await postJson("/api/config", { viewer_password: val });
+      pwInput.value = "";
+      if (ok) {
+        renderStatus(data);
+        setMsg("ctrl-msg", "Viewer password updated for new connections.", "ok");
+      } else {
+        setMsg("ctrl-msg", data.error || "Failed to update viewer password.", "err");
+      }
+    });
+
+    document.getElementById("btn-shutdown").addEventListener("click", async () => {
+      if (!window.confirm("Stop yukon-host now? Active viewers will be disconnected.")) return;
+      const { ok, data } = await postJson("/api/shutdown", {});
+      if (ok) {
+        setMsg("shutdown-msg", "Shutdown signal sent to yukon-host.", "ok");
+      } else {
+        setMsg("shutdown-msg", data.error || "Shutdown rejected.", "err");
+      }
+    });
+
+    refreshStatus();
+    setInterval(refreshStatus, 3000);
+  </script>
+</body>
+</html>

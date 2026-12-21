@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use tokio::net::TcpListener;
 use yukon_host::config::{hash_admin_password, load_identity, parse_args, CliAction, USAGE};
+use yukon_host::control::{run_control_server, ControlPanelContext};
 use yukon_host::net::{run_direct_listener, HostState, ViewerCommand};
 use yukon_host::pipeline::{run_capture_loop, run_input_loop};
 use yukon_host::platform::{create_default_desktop_backends, create_default_encoder};
@@ -151,6 +152,37 @@ async fn main() -> ExitCode {
             }
 
             let shutdown_notify = Arc::new(tokio::sync::Notify::new());
+
+            if let Some(control_addr) = config.control_listen {
+                if !control_addr.ip().is_loopback() {
+                    eprintln!(
+                        "yukon-host: warning: control panel listening on non-loopback address {control_addr}"
+                    );
+                }
+                let control_listener = match TcpListener::bind(control_addr).await {
+                    Ok(l) => l,
+                    Err(err) => {
+                        eprintln!("yukon-host: failed to bind control panel {control_addr}: {err}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let actual_control = control_listener.local_addr().unwrap_or(control_addr);
+                println!("yukon-host control panel listening on http://{actual_control}");
+                let control_ctx = ControlPanelContext::new(
+                    Arc::clone(&state),
+                    listener.local_addr().unwrap_or(config.listen),
+                    config.rendezvous.as_ref().map(|r| r.host_id.clone()),
+                    config.managed,
+                    identity.admin_credential.clone(),
+                    Arc::clone(&shutdown_notify),
+                );
+                tokio::spawn(async move {
+                    if let Err(err) = run_control_server(control_listener, control_ctx).await {
+                        eprintln!("yukon-host: control panel error: {err}");
+                    }
+                });
+            }
+
             let (capturer_res, injector_res) = create_default_desktop_backends(
                 config.capture,
                 config.monitor,

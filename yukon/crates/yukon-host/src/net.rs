@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use tokio::net::{TcpListener, TcpStream};
@@ -34,7 +34,7 @@ pub enum ViewerCommand {
 
 /// Shared runtime state connecting network sessions with the capture/input pipeline.
 pub struct HostState {
-    pub auth_policy: Arc<HostAuthPolicy>,
+    pub auth_policy: Arc<RwLock<HostAuthPolicy>>,
     pub auth_failure_delay: Duration,
     pub active_viewers: Arc<AtomicUsize>,
     pub allow_input: Arc<AtomicBool>,
@@ -69,7 +69,7 @@ impl HostState {
         let (video_tx, _) = broadcast::channel(64);
         let (cmd_tx, cmd_rx) = mpsc::channel(256);
         let state = Arc::new(Self {
-            auth_policy: Arc::new(auth_policy),
+            auth_policy: Arc::new(RwLock::new(auth_policy)),
             auth_failure_delay,
             active_viewers: Arc::new(AtomicUsize::new(0)),
             allow_input: Arc::new(AtomicBool::new(true)),
@@ -82,6 +82,22 @@ impl HostState {
             cmd_tx,
         });
         (state, cmd_rx)
+    }
+
+    /// Returns a cloned snapshot of the current viewer authentication policy.
+    #[must_use]
+    pub fn auth_policy_snapshot(&self) -> HostAuthPolicy {
+        self.auth_policy
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    /// Rotates or updates the viewer session password for subsequent connections.
+    pub fn set_viewer_password(&self, password: Option<String>) {
+        if let Ok(mut guard) = self.auth_policy.write() {
+            guard.password = password;
+        }
     }
 
     /// Returns the number of currently authenticated viewer sessions.
@@ -144,8 +160,9 @@ pub async fn handle_viewer_session(
     state: Arc<HostState>,
 ) -> Result<(), ProtoError> {
     configure_socket(&stream)?;
+    let policy = state.auth_policy_snapshot();
     let (encrypted, _peer_identity) =
-        accept_handshake_with_policy(stream, &state.auth_policy, state.auth_failure_delay).await?;
+        accept_handshake_with_policy(stream, &policy, state.auth_failure_delay).await?;
     // Subscribe BEFORE waking the capture loop so the initial keyframe is never missed.
     let mut video_rx = state.video_tx.subscribe();
     let _guard = ActiveViewerGuard::acquire(&state);
