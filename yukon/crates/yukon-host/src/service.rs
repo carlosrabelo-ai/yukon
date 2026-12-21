@@ -38,8 +38,15 @@ mod win_scm {
         runner: RunnerFn,
     }
 
+    #[derive(Clone, Copy)]
+    struct SendStatusHandle(SERVICE_STATUS_HANDLE);
+
+    // SAFETY: `SERVICE_STATUS_HANDLE` is an opaque Win32 SCM handle valid for `SetServiceStatus`
+    // calls from any thread in the service process (including the SCM control callback thread).
+    unsafe impl Send for SendStatusHandle {}
+
     static SERVICE_SLOT: OnceLock<Mutex<Option<ServiceSlot>>> = OnceLock::new();
-    static STATUS_HANDLE: OnceLock<Mutex<Option<SERVICE_STATUS_HANDLE>>> = OnceLock::new();
+    static STATUS_HANDLE: OnceLock<Mutex<Option<SendStatusHandle>>> = OnceLock::new();
     static SHUTDOWN_NOTIFY: OnceLock<Mutex<Option<Arc<Notify>>>> = OnceLock::new();
 
     fn wide_null(s: &str) -> Vec<u16> {
@@ -79,7 +86,7 @@ mod win_scm {
                 if let Some(lock) = STATUS_HANDLE.get() {
                     if let Ok(guard) = lock.lock() {
                         if let Some(handle) = *guard {
-                            report_status(handle, SERVICE_STOP_PENDING, 0, NO_ERROR.0, 5_000);
+                            report_status(handle.0, SERVICE_STOP_PENDING, 0, NO_ERROR.0, 5_000);
                         }
                     }
                 }
@@ -109,7 +116,7 @@ mod win_scm {
 
         let status_lock = STATUS_HANDLE.get_or_init(|| Mutex::new(None));
         if let Ok(mut guard) = status_lock.lock() {
-            *guard = Some(handle);
+            *guard = Some(SendStatusHandle(handle));
         }
 
         report_status(handle, SERVICE_START_PENDING, 0, NO_ERROR.0, 3_000);

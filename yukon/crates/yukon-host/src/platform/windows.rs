@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
     IDXGIAdapter, IDXGIDevice, IDXGIOutput1, IDXGIOutputDuplication, DXGI_ERROR_WAIT_TIMEOUT,
-    DXGI_OUTDUPL_DESC, DXGI_OUTDUPL_FRAME_INFO,
+    DXGI_OUTDUPL_FRAME_INFO,
 };
 use windows::Win32::Media::MediaFoundation::{
     MFMediaType_Video, MFStartup, MFTEnumEx, MFVideoFormat_H264, MFSTARTUP_NOSOCKET,
@@ -140,8 +140,7 @@ fn create_duplication_and_staging(
             .DuplicateOutput(device)
             .map_err(|e| HostError::Capture(format!("DuplicateOutput failed: {e}")))?;
 
-        let mut desc = DXGI_OUTDUPL_DESC::default();
-        duplication.GetDesc(&mut desc);
+        let desc = duplication.GetDesc();
         (duplication, desc.ModeDesc.Width, desc.ModeDesc.Height)
     };
 
