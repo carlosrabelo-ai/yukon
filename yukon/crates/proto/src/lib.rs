@@ -3,10 +3,15 @@
 pub mod error;
 pub mod frame;
 pub mod packet;
+pub mod payload;
 
 pub use error::ProtoError;
 pub use frame::{FrameHeader, HEADER_LEN, MAX_PAYLOAD_LEN, PROTOCOL_MAGIC};
 pub use packet::PacketType;
+pub use payload::{
+    AuthChallenge, AuthResponse, KeyEvent, LookupHost, LookupResult, MouseButton, MouseMove,
+    MouseScroll, RegisterHost, RelayToken,
+};
 
 #[cfg(test)]
 mod tests {
