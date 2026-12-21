@@ -79,6 +79,6 @@ This spec is a library prerequisite with a test-only checkpoint (no standalone C
 Check a box only in the change that implements that task. One change implements one task and stops. Set this spec to `done` in [INDEX.md](INDEX.md) only when every box is checked. Prefer one git commit per task.
 
 - [x] 003.1 Define `ProtoError` and `PacketType` — implement `crates/proto/src/error.rs` and `packet.rs` with `TryFrom<u8>` and unit tests.
-- [ ] 003.2 Implement `FrameHeader` — add 10-byte LE `to_bytes`/`from_bytes` with `0x52` magic and length bounds in `crates/proto/src/frame.rs` plus unit tests.
+- [x] 003.2 Implement `FrameHeader` — add 10-byte LE `to_bytes`/`from_bytes` with `0x52` magic and length bounds in `crates/proto/src/frame.rs` plus unit tests.
 - [ ] 003.3 Implement typed payload codecs — add LE encoders/decoders for all control, auth, and input payloads in `crates/proto/src/payload.rs` plus roundtrip tests.
 - [ ] 003.4 Implement async TCP framing — add `configure_socket` (`TCP_NODELAY = true`), `read_raw_frame`, and `write_raw_frame` in `crates/proto/src/transport.rs` plus loopback test.

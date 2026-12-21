@@ -1,13 +1,12 @@
 //! Shared wire protocol and cryptography primitives for Yukon.
 
 pub mod error;
+pub mod frame;
 pub mod packet;
 
 pub use error::ProtoError;
+pub use frame::{FrameHeader, HEADER_LEN, MAX_PAYLOAD_LEN, PROTOCOL_MAGIC};
 pub use packet::PacketType;
-
-/// Fixed 1-byte protocol magic prefix (`'R'`).
-pub const PROTOCOL_MAGIC: u8 = 0x52;
 
 #[cfg(test)]
 mod tests {
