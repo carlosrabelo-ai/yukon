@@ -1,6 +1,6 @@
 # 010 — Release and cross-compilation
 
-- Status: `specified`
+- Status: `implementing`
 - Depends on: `006`, `008`, `009`
 
 ## Goal
@@ -41,5 +41,5 @@ From [000-constitution.md](000-constitution.md):
 
 Check a box only in the change that implements that task. One change implements one task and stops. Set this spec to `done` in [INDEX.md](INDEX.md) only when every box is checked. Prefer one git commit per task.
 
-- [ ] 010.1 Add cross-compilation helper and Makefile targets — create `.make/cross.sh` and wire `build-musl` and `build-windows` in `Makefile`.
+- [x] 010.1 Add cross-compilation helper and Makefile targets — create `.make/cross.sh` and wire `build-musl` and `build-windows` in `Makefile`.
 - [ ] 010.2 Add end-to-end release smoke script — create `.make/smoke.sh` exercising `rendezvous-server`, `remote-host`, and `remote-viewer --list` in release mode, verified by running `make release && .make/smoke.sh`.

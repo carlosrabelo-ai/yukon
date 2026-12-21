@@ -43,5 +43,5 @@ Gates:
 | 007 | `done` | 004, 006 | [Remote viewer direct mode](007-viewer-direct.md) |
 | 008 | `done` | 003, 004 | [Rendezvous server](008-rendezvous-server.md) |
 | 009 | `done` | 005, 007, 008 | [Rendezvous host and viewer integration](009-rendezvous-integration.md) |
-| 010 | `specified` | 006, 008, 009 | [Release and cross-compilation](010-cross-compilation.md) |
+| 010 | `implementing` | 006, 008, 009 | [Release and cross-compilation](010-cross-compilation.md) |
 | 011 | `specified` | 001..010 | [Documentation](011-documentation.md) |

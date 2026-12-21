@@ -2,7 +2,7 @@ MAKEFLAGS += --no-print-directory
 
 .DEFAULT_GOAL := help
 
-.PHONY: build clean help quality release test
+.PHONY: build build-musl build-windows clean help quality release test
 
 help: ## Show available targets
 	@echo "yukon - Available targets"
@@ -13,6 +13,12 @@ help: ## Show available targets
 
 build: ## Build workspace (debug)
 	@./.make/build.sh
+
+build-musl: ## Cross-compile release binaries for x86_64-unknown-linux-musl
+	@./.make/cross.sh musl
+
+build-windows: ## Cross-compile release binaries for x86_64-pc-windows-gnu
+	@./.make/cross.sh windows
 
 release: ## Build workspace (release, size-optimized)
 	@RELEASE=1 ./.make/build.sh
