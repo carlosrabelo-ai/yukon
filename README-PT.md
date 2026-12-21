@@ -131,8 +131,11 @@ yukon/
 ├── crates/remote-host/        # Captura de tela, codificador H.264, injeção de entrada e agente host
 └── crates/remote-viewer/      # Interface nativa winit + softbuffer, decodificador OpenH264 e Smart Connect
 .make/                         # Scripts de build, testes, qualidade, cross-compilation e smoke test
+docs/                          # Guias técnicos (docs/protocol.md, docs/architecture.md)
 Makefile                       # Orquestrador de tarefas na raiz
 ```
+
+Consulte [Protocolo e Criptografia](docs/protocol.md) e [Arquitetura do Sistema](docs/architecture.md) para detalhes do formato binário e do design interno.
 
 ## Desenvolvimento
 

@@ -44,4 +44,4 @@ Gates:
 | 008 | `done` | 003, 004 | [Rendezvous server](008-rendezvous-server.md) |
 | 009 | `done` | 005, 007, 008 | [Rendezvous host and viewer integration](009-rendezvous-integration.md) |
 | 010 | `done` | 006, 008, 009 | [Release and cross-compilation](010-cross-compilation.md) |
-| 011 | `implementing` | 001..010 | [Documentation](011-documentation.md) |
+| 011 | `done` | 001..010 | [Documentation](011-documentation.md) |
