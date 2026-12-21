@@ -3,6 +3,8 @@ use std::fmt;
 #[cfg(target_os = "linux")]
 pub mod linux;
 pub mod openh264_enc;
+#[cfg(target_os = "windows")]
+pub mod windows;
 
 /// Errors returned by platform screen capture, video encoding, or input injection backends.
 #[derive(Debug)]
@@ -60,4 +62,56 @@ pub trait InputInjector: Send {
     fn mouse_button(&mut self, button: u8, pressed: bool) -> Result<(), HostError>;
     fn mouse_scroll(&mut self, dx: i16, dy: i16) -> Result<(), HostError>;
     fn key_event(&mut self, scancode: u16, pressed: bool) -> Result<(), HostError>;
+}
+
+/// Instantiates the native screen capturer for the target OS.
+pub fn create_default_capturer() -> Result<Box<dyn ScreenCapturer>, HostError> {
+    #[cfg(target_os = "linux")]
+    {
+        Ok(Box::new(linux::X11ShmCapturer::new()?))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Ok(Box::new(windows::DxgiCapturer::new()?))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        Err(HostError::Capture(
+            "unsupported target OS for screen capture".into(),
+        ))
+    }
+}
+
+/// Instantiates the native H.264 video encoder for the target OS.
+pub fn create_default_encoder(fps: u32, bitrate: u32) -> Result<Box<dyn VideoEncoder>, HostError> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::create_video_encoder(fps, bitrate)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        windows::create_video_encoder(fps, bitrate)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        Ok(Box::new(openh264_enc::OpenH264Encoder::new(fps, bitrate)?))
+    }
+}
+
+/// Instantiates the native input injector for the target OS.
+pub fn create_default_input_injector() -> Result<Box<dyn InputInjector>, HostError> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::create_input_injector()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        Ok(Box::new(windows::Win32InputInjector::new()))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        Err(HostError::Input(
+            "unsupported target OS for input injection".into(),
+        ))
+    }
 }
