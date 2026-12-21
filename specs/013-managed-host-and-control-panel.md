@@ -1,6 +1,6 @@
 # 013 — Managed Host Mode, Wayland/DRM Capture, and Local Control Panel
 
-- Status: `implementing`
+- Status: `done`
 - Depends on: `005`, `006`, `007`, `012`
 
 ## Goal
@@ -110,4 +110,4 @@ Check a box only in the change that implements that task. One change implements 
 - [x] 013.3 Implement zero-prompt Linux DRM/KMS capture backend and cross-platform multi-monitor selection — add `crates/yukon-host/src/platform/drm_capture.rs` (linear mmap + `dlopen` GBM/EGL readback for tiled buffers), X11 RandR monitor cropping in `linux.rs`, Windows DXGI output selection in `windows.rs`, and live monitor switching in `pipeline.rs`.
 - [x] 013.4 Implement embedded pure-Rust local Web Control Panel (`--control-listen`) — add `crates/yukon-host/src/control.rs` and embedded HTML/CSS/JS UI supporting status inspection, admin password authentication (cookie + header, constant-time + 500ms failure delay), live monitor switch, view-only/input toggle, and admin-authenticated shutdown, with loopback integration tests.
 - [x] 013.5 Add Linux `systemd` and Windows Service integration — add `--service` Win32 SCM support in `yukon-host`, `packaging/linux/yukon-host.service`, `packaging/windows/install-service.ps1`, and example config files; verify Linux native build and Windows cross-check.
-- [ ] 013.6 Update bilingual README and technical docs for Wayland, DRM/KMS classroom deployment, and Control Panel — refresh `README.md`, `README-PT.md`, and `docs/architecture.md` with managed service installation, admin password hashing, and Control Panel usage.
+- [x] 013.6 Update bilingual README and technical docs for Wayland, DRM/KMS classroom deployment, and Control Panel — refresh `README.md`, `README-PT.md`, and `docs/architecture.md` with managed service installation, admin password hashing, and Control Panel usage.
