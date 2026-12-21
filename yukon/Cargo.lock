@@ -482,6 +482,7 @@ dependencies = [
 name = "remote-viewer"
 version = "0.1.0"
 dependencies = [
+ "openh264",
  "proto",
  "tokio",
 ]
