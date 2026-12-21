@@ -98,8 +98,27 @@ pub async fn run_capture_loop(
         };
 
         let tick_start = Instant::now();
+        let pending_switch = state
+            .pending_monitor_switch
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take());
         let kf_flag = Arc::clone(&keyframe_flag);
+        let monitors_handle = Arc::clone(&state.monitors);
         let joined = tokio::task::spawn_blocking(move || {
+            if let Some(sel) = pending_switch {
+                match cap.select_monitor(sel) {
+                    Ok(()) => {
+                        kf_flag.store(true, Ordering::SeqCst);
+                        if let Ok(mut guard) = monitors_handle.lock() {
+                            *guard = cap.list_monitors();
+                        }
+                    }
+                    Err(err) => {
+                        eprintln!("yukon-host: monitor switch failed: {err}");
+                    }
+                }
+            }
             let step = match cap.capture_frame() {
                 Ok(Some(frame)) => {
                     let force_keyframe = kf_flag.swap(false, Ordering::SeqCst);
@@ -173,20 +192,70 @@ mod tests {
     use yukon_proto::{KeyEvent, MouseButton, MouseMove, MouseScroll};
 
     use super::{dispatch_viewer_command, dispatch_viewer_command_gated, run_capture_loop};
+    use crate::config::MonitorSelection;
     use crate::net::{HostState, ViewerCommand};
     use crate::platform::openh264_enc::OpenH264Encoder;
-    use crate::platform::{CapturedFrame, HostError, InputInjector, ScreenCapturer};
+    use crate::platform::{CapturedFrame, HostError, InputInjector, MonitorInfo, ScreenCapturer};
 
     struct CountingCapturer {
         calls: Arc<AtomicUsize>,
         width: u32,
         height: u32,
         seed: u8,
+        switches: Arc<AtomicUsize>,
+    }
+
+    impl CountingCapturer {
+        fn new(calls: Arc<AtomicUsize>, width: u32, height: u32) -> Self {
+            Self {
+                calls,
+                width,
+                height,
+                seed: 0,
+                switches: Arc::new(AtomicUsize::new(0)),
+            }
+        }
     }
 
     impl ScreenCapturer for CountingCapturer {
         fn dimensions(&self) -> (u32, u32) {
             (self.width, self.height)
+        }
+
+        fn list_monitors(&self) -> Vec<MonitorInfo> {
+            vec![
+                MonitorInfo {
+                    index: 0,
+                    name: "MON-0".into(),
+                    x: 0,
+                    y: 0,
+                    width: 160,
+                    height: 120,
+                },
+                MonitorInfo {
+                    index: 1,
+                    name: "MON-1".into(),
+                    x: 160,
+                    y: 0,
+                    width: 192,
+                    height: 128,
+                },
+            ]
+        }
+
+        fn select_monitor(&mut self, selection: MonitorSelection) -> Result<(), HostError> {
+            self.switches.fetch_add(1, Ordering::SeqCst);
+            match selection {
+                MonitorSelection::Index(1) => {
+                    self.width = 192;
+                    self.height = 128;
+                }
+                _ => {
+                    self.width = 160;
+                    self.height = 120;
+                }
+            }
+            Ok(())
         }
 
         fn capture_frame(&mut self) -> Result<Option<CapturedFrame>, HostError> {
@@ -238,12 +307,7 @@ mod tests {
     async fn test_pipeline_idle_with_zero_viewers() {
         let (state, _cmd_rx) = HostState::new(HashSet::new());
         let calls = Arc::new(AtomicUsize::new(0));
-        let capturer = Box::new(CountingCapturer {
-            calls: Arc::clone(&calls),
-            width: 160,
-            height: 120,
-            seed: 0,
-        });
+        let capturer = Box::new(CountingCapturer::new(Arc::clone(&calls), 160, 120));
         let encoder = Box::new(OpenH264Encoder::new(30, 1_000_000).unwrap());
         let keyframe_flag = Arc::new(AtomicBool::new(false));
 
@@ -266,12 +330,7 @@ mod tests {
         let (state, _cmd_rx) = HostState::new(HashSet::new());
         let mut video_rx = state.video_tx.subscribe();
         let calls = Arc::new(AtomicUsize::new(0));
-        let capturer = Box::new(CountingCapturer {
-            calls: Arc::clone(&calls),
-            width: 160,
-            height: 120,
-            seed: 0,
-        });
+        let capturer = Box::new(CountingCapturer::new(Arc::clone(&calls), 160, 120));
         let encoder = Box::new(OpenH264Encoder::new(30, 1_000_000).unwrap());
         let keyframe_flag = Arc::new(AtomicBool::new(false));
 
@@ -433,5 +492,55 @@ mod tests {
         )
         .unwrap();
         assert_eq!(injector.keys, vec![(30, true)]);
+    }
+
+    #[tokio::test]
+    async fn test_pipeline_live_monitor_switch_forces_keyframe() {
+        let (state, _cmd_rx) = HostState::new(HashSet::new());
+        let mut video_rx = state.video_tx.subscribe();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let mut raw_cap = CountingCapturer::new(Arc::clone(&calls), 160, 120);
+        let switches = Arc::clone(&raw_cap.switches);
+        raw_cap.seed = 7;
+        let capturer = Box::new(raw_cap);
+        let encoder = Box::new(OpenH264Encoder::new(30, 1_000_000).unwrap());
+        let keyframe_flag = Arc::new(AtomicBool::new(false));
+
+        let handle = tokio::spawn(run_capture_loop(
+            Arc::clone(&state),
+            60,
+            keyframe_flag,
+            capturer,
+            encoder,
+        ));
+
+        state.active_viewers.store(1, Ordering::SeqCst);
+        state.viewer_notify.notify_waiters();
+
+        // Drain initial keyframe + one delta.
+        let first = timeout(Duration::from_secs(2), video_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(first.is_keyframe);
+
+        // Request live monitor switch to index 1 (192x128) and verify a fresh keyframe arrives.
+        state.request_monitor_switch(MonitorSelection::Index(1));
+        let mut saw_switch_keyframe = false;
+        for _ in 0..8 {
+            let pkt = timeout(Duration::from_secs(2), video_rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            if switches.load(Ordering::SeqCst) >= 1 && pkt.is_keyframe {
+                saw_switch_keyframe = true;
+                break;
+            }
+        }
+        assert!(saw_switch_keyframe);
+        assert_eq!(switches.load(Ordering::SeqCst), 1);
+        assert_eq!(state.monitors.lock().unwrap().len(), 2);
+
+        handle.abort();
     }
 }

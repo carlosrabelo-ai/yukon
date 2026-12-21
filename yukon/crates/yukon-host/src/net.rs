@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::net::{TcpListener, TcpStream};
@@ -10,6 +10,9 @@ use yukon_proto::{
     accept_handshake_with_policy, configure_socket, HostAuthPolicy, KeyEvent, MouseButton,
     MouseMove, MouseScroll, PacketType, ProtoError, DEFAULT_AUTH_FAILURE_DELAY,
 };
+
+use crate::config::MonitorSelection;
+use crate::platform::MonitorInfo;
 
 /// Encoded video packet fanned out from the capture/encode pipeline to all authenticated viewers.
 #[derive(Debug, Clone)]
@@ -35,6 +38,10 @@ pub struct HostState {
     pub auth_failure_delay: Duration,
     pub active_viewers: Arc<AtomicUsize>,
     pub allow_input: Arc<AtomicBool>,
+    pub capture_backend: Arc<Mutex<String>>,
+    pub monitors: Arc<Mutex<Vec<MonitorInfo>>>,
+    pub selected_monitor: Arc<Mutex<MonitorSelection>>,
+    pub pending_monitor_switch: Arc<Mutex<Option<MonitorSelection>>>,
     pub viewer_notify: Arc<Notify>,
     pub video_tx: broadcast::Sender<VideoFramePacket>,
     pub cmd_tx: mpsc::Sender<ViewerCommand>,
@@ -66,6 +73,10 @@ impl HostState {
             auth_failure_delay,
             active_viewers: Arc::new(AtomicUsize::new(0)),
             allow_input: Arc::new(AtomicBool::new(true)),
+            capture_backend: Arc::new(Mutex::new("none".to_owned())),
+            monitors: Arc::new(Mutex::new(Vec::new())),
+            selected_monitor: Arc::new(Mutex::new(MonitorSelection::Index(0))),
+            pending_monitor_switch: Arc::new(Mutex::new(None)),
             viewer_notify: Arc::new(Notify::new()),
             video_tx,
             cmd_tx,
@@ -88,6 +99,17 @@ impl HostState {
     #[must_use]
     pub fn is_input_allowed(&self) -> bool {
         self.allow_input.load(Ordering::SeqCst)
+    }
+
+    /// Queues a live monitor switch for the capture pipeline and wakes it immediately.
+    pub fn request_monitor_switch(&self, selection: MonitorSelection) {
+        if let Ok(mut sel) = self.selected_monitor.lock() {
+            *sel = selection;
+        }
+        if let Ok(mut pending) = self.pending_monitor_switch.lock() {
+            *pending = Some(selection);
+        }
+        self.viewer_notify.notify_waiters();
     }
 }
 

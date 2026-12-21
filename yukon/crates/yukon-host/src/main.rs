@@ -152,6 +152,8 @@ async fn main() -> ExitCode {
 
             let shutdown_notify = Arc::new(tokio::sync::Notify::new());
             let (capturer_res, injector_res) = create_default_desktop_backends(
+                config.capture,
+                config.monitor,
                 config.fps,
                 config.reselect,
                 config.managed,
@@ -159,11 +161,28 @@ async fn main() -> ExitCode {
             )
             .await;
 
+            if let Ok(mut sel) = state.selected_monitor.lock() {
+                *sel = config.monitor;
+            }
+
             match (
                 capturer_res,
                 create_default_encoder(config.fps, config.bitrate),
             ) {
                 (Ok(capturer), Ok(encoder)) => {
+                    if let Ok(mut name) = state.capture_backend.lock() {
+                        *name = capturer.backend_name().to_owned();
+                    }
+                    if let Ok(mut mons) = state.monitors.lock() {
+                        *mons = capturer.list_monitors();
+                    }
+                    println!(
+                        "yukon-host capture active: backend={} ({}x{}, monitors={})",
+                        capturer.backend_name(),
+                        capturer.dimensions().0,
+                        capturer.dimensions().1,
+                        capturer.list_monitors().len(),
+                    );
                     tokio::spawn(run_capture_loop(
                         Arc::clone(&state),
                         config.fps,

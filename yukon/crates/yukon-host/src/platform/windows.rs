@@ -1,5 +1,6 @@
 use std::mem::size_of;
 use std::ptr;
+use std::sync::{Arc, Mutex};
 
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
@@ -27,17 +28,164 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEINPUT,
 };
 
+use crate::config::MonitorSelection;
+
 use super::openh264_enc::OpenH264Encoder;
-use super::{CapturedFrame, HostError, InputInjector, ScreenCapturer, VideoEncoder};
+use super::{CapturedFrame, HostError, InputInjector, MonitorInfo, ScreenCapturer, VideoEncoder};
+
+/// Shared geometry for mapping monitor-local normalized pointer coordinates onto the Win32 virtual desktop.
+#[derive(Debug, Clone, Copy)]
+pub struct Win32MonitorMapping {
+    pub mon_x: i32,
+    pub mon_y: i32,
+    pub mon_w: u32,
+    pub mon_h: u32,
+    pub vdesk_x: i32,
+    pub vdesk_y: i32,
+    pub vdesk_w: u32,
+    pub vdesk_h: u32,
+}
+
+fn compute_monitor_mapping(monitors: &[MonitorInfo], selected_idx: usize) -> Win32MonitorMapping {
+    if monitors.is_empty() {
+        return Win32MonitorMapping {
+            mon_x: 0,
+            mon_y: 0,
+            mon_w: 1,
+            mon_h: 1,
+            vdesk_x: 0,
+            vdesk_y: 0,
+            vdesk_w: 1,
+            vdesk_h: 1,
+        };
+    }
+    let min_x = monitors.iter().map(|m| m.x).min().unwrap_or(0);
+    let min_y = monitors.iter().map(|m| m.y).min().unwrap_or(0);
+    let max_x = monitors
+        .iter()
+        .map(|m| m.x.saturating_add(m.width as i32))
+        .max()
+        .unwrap_or(1);
+    let max_y = monitors
+        .iter()
+        .map(|m| m.y.saturating_add(m.height as i32))
+        .max()
+        .unwrap_or(1);
+    let active = &monitors[selected_idx.min(monitors.len() - 1)];
+    Win32MonitorMapping {
+        mon_x: active.x,
+        mon_y: active.y,
+        mon_w: active.width.max(1),
+        mon_h: active.height.max(1),
+        vdesk_x: min_x,
+        vdesk_y: min_y,
+        vdesk_w: (max_x - min_x).max(1) as u32,
+        vdesk_h: (max_y - min_y).max(1) as u32,
+    }
+}
+
+fn enumerate_dxgi_monitors(adapter: &IDXGIAdapter) -> Vec<MonitorInfo> {
+    let mut monitors = Vec::new();
+    let mut idx = 0u32;
+    loop {
+        // SAFETY: Standard DXGI output enumeration until `DXGI_ERROR_NOT_FOUND`.
+        let output = match unsafe { adapter.EnumOutputs(idx) } {
+            Ok(out) => out,
+            Err(_) => break,
+        };
+        if let Ok(desc) = unsafe { output.GetDesc() } {
+            let nul = desc
+                .DeviceName
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(desc.DeviceName.len());
+            let name = String::from_utf16_lossy(&desc.DeviceName[..nul]);
+            let r = desc.DesktopCoordinates;
+            let width = (r.right - r.left).max(0) as u32;
+            let height = (r.bottom - r.top).max(0) as u32;
+            if width > 0 && height > 0 {
+                monitors.push(MonitorInfo {
+                    index: monitors.len(),
+                    name: if name.is_empty() {
+                        format!("DISPLAY{}", monitors.len() + 1)
+                    } else {
+                        name
+                    },
+                    x: r.left,
+                    y: r.top,
+                    width,
+                    height,
+                });
+            }
+        }
+        idx += 1;
+    }
+    monitors
+}
+
+fn create_duplication_and_staging(
+    device: &ID3D11Device,
+    adapter: &IDXGIAdapter,
+    output_index: u32,
+) -> Result<(IDXGIOutputDuplication, ID3D11Texture2D, u32, u32), HostError> {
+    // SAFETY: Standard DXGI COM calls on valid device/adapter/output interfaces.
+    let (duplication, width, height) = unsafe {
+        let output = adapter
+            .EnumOutputs(output_index)
+            .map_err(|e| HostError::Capture(format!("EnumOutputs({output_index}) failed: {e}")))?;
+        let output1: IDXGIOutput1 = output
+            .cast()
+            .map_err(|e| HostError::Capture(format!("IDXGIOutput1 cast failed: {e}")))?;
+        let duplication = output1
+            .DuplicateOutput(device)
+            .map_err(|e| HostError::Capture(format!("DuplicateOutput failed: {e}")))?;
+
+        let mut desc = DXGI_OUTDUPL_DESC::default();
+        duplication.GetDesc(&mut desc);
+        (duplication, desc.ModeDesc.Width, desc.ModeDesc.Height)
+    };
+
+    let staging_desc = D3D11_TEXTURE2D_DESC {
+        Width: width,
+        Height: height,
+        MipLevels: 1,
+        ArraySize: 1,
+        Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+        SampleDesc: DXGI_SAMPLE_DESC {
+            Count: 1,
+            Quality: 0,
+        },
+        Usage: D3D11_USAGE_STAGING,
+        BindFlags: 0,
+        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+        MiscFlags: 0,
+    };
+
+    let mut staging: Option<ID3D11Texture2D> = None;
+    // SAFETY: `staging_desc` is fully initialized for CPU-readable BGRA staging.
+    unsafe {
+        device
+            .CreateTexture2D(&staging_desc, None, Some(&mut staging))
+            .map_err(|e| HostError::Capture(format!("CreateTexture2D staging failed: {e}")))?;
+    }
+    let staging = staging
+        .ok_or_else(|| HostError::Capture("CreateTexture2D returned null staging".into()))?;
+
+    Ok((duplication, staging, width, height))
+}
 
 /// Windows desktop capturer backed by DXGI `IDXGIOutputDuplication`.
 pub struct DxgiCapturer {
-    _device: ID3D11Device,
+    device: ID3D11Device,
+    adapter: IDXGIAdapter,
     context: ID3D11DeviceContext,
     duplication: IDXGIOutputDuplication,
     staging: ID3D11Texture2D,
     width: u32,
     height: u32,
+    monitors: Vec<MonitorInfo>,
+    active_index: usize,
+    active_mapping: Arc<Mutex<Win32MonitorMapping>>,
     rgba_buf: Vec<u8>,
 }
 
@@ -47,66 +195,55 @@ unsafe impl Send for DxgiCapturer {}
 impl DxgiCapturer {
     /// Initializes DXGI Desktop Duplication on the primary display output.
     pub fn new() -> Result<Self, HostError> {
+        Self::with_monitor(MonitorSelection::Index(0))
+    }
+
+    /// Initializes DXGI Desktop Duplication on the monitor matching `selection`.
+    pub fn with_monitor(selection: MonitorSelection) -> Result<Self, HostError> {
         let (device, context) = create_d3d11_device()?;
         let dxgi_device: IDXGIDevice = device
             .cast()
             .map_err(|e| HostError::Capture(format!("IDXGIDevice cast failed: {e}")))?;
-
-        // SAFETY: Standard DXGI COM calls on valid device/adapter/output interfaces.
-        let (duplication, width, height) = unsafe {
-            let adapter: IDXGIAdapter = dxgi_device
+        // SAFETY: Valid `IDXGIDevice` interface.
+        let adapter: IDXGIAdapter = unsafe {
+            dxgi_device
                 .GetAdapter()
-                .map_err(|e| HostError::Capture(format!("GetAdapter failed: {e}")))?;
-            let output = adapter
-                .EnumOutputs(0)
-                .map_err(|e| HostError::Capture(format!("EnumOutputs(0) failed: {e}")))?;
-            let output1: IDXGIOutput1 = output
-                .cast()
-                .map_err(|e| HostError::Capture(format!("IDXGIOutput1 cast failed: {e}")))?;
-            let duplication = output1
-                .DuplicateOutput(&device)
-                .map_err(|e| HostError::Capture(format!("DuplicateOutput failed: {e}")))?;
-
-            let mut desc = DXGI_OUTDUPL_DESC::default();
-            duplication.GetDesc(&mut desc);
-            (duplication, desc.ModeDesc.Width, desc.ModeDesc.Height)
+                .map_err(|e| HostError::Capture(format!("GetAdapter failed: {e}")))?
         };
-
-        let staging_desc = D3D11_TEXTURE2D_DESC {
-            Width: width,
-            Height: height,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Usage: D3D11_USAGE_STAGING,
-            BindFlags: 0,
-            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-            MiscFlags: 0,
+        let monitors = enumerate_dxgi_monitors(&adapter);
+        let selected_idx = match selection {
+            MonitorSelection::All => 0,
+            MonitorSelection::Index(i) => {
+                if monitors.is_empty() {
+                    0
+                } else {
+                    i.min(monitors.len() - 1)
+                }
+            }
         };
-
-        let mut staging: Option<ID3D11Texture2D> = None;
-        // SAFETY: `staging_desc` is fully initialized for CPU-readable BGRA staging.
-        unsafe {
-            device
-                .CreateTexture2D(&staging_desc, None, Some(&mut staging))
-                .map_err(|e| HostError::Capture(format!("CreateTexture2D staging failed: {e}")))?;
-        }
-        let staging = staging
-            .ok_or_else(|| HostError::Capture("CreateTexture2D returned null staging".into()))?;
+        let (duplication, staging, width, height) =
+            create_duplication_and_staging(&device, &adapter, selected_idx as u32)?;
+        let active_mapping = Arc::new(Mutex::new(compute_monitor_mapping(&monitors, selected_idx)));
 
         Ok(Self {
-            _device: device,
+            device,
+            adapter,
             context,
             duplication,
             staging,
             width,
             height,
+            monitors,
+            active_index: selected_idx,
+            active_mapping,
             rgba_buf: Vec::with_capacity((width * height * 4) as usize),
         })
+    }
+
+    /// Returns a shared handle tracking the active monitor geometry for pointer mapping.
+    #[must_use]
+    pub fn active_rect_handle(&self) -> Arc<Mutex<Win32MonitorMapping>> {
+        Arc::clone(&self.active_mapping)
     }
 }
 
@@ -142,6 +279,56 @@ fn create_d3d11_device() -> Result<(ID3D11Device, ID3D11DeviceContext), HostErro
 impl ScreenCapturer for DxgiCapturer {
     fn dimensions(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    fn backend_name(&self) -> &'static str {
+        "dxgi"
+    }
+
+    fn list_monitors(&self) -> Vec<MonitorInfo> {
+        if !self.monitors.is_empty() {
+            return self.monitors.clone();
+        }
+        vec![MonitorInfo {
+            index: 0,
+            name: "DISPLAY1".to_owned(),
+            x: 0,
+            y: 0,
+            width: self.width,
+            height: self.height,
+        }]
+    }
+
+    fn select_monitor(&mut self, selection: MonitorSelection) -> Result<(), HostError> {
+        let fresh = enumerate_dxgi_monitors(&self.adapter);
+        if !fresh.is_empty() {
+            self.monitors = fresh;
+        }
+        let target_idx = match selection {
+            MonitorSelection::All => 0,
+            MonitorSelection::Index(i) => {
+                if self.monitors.is_empty() {
+                    0
+                } else {
+                    i.min(self.monitors.len() - 1)
+                }
+            }
+        };
+        if target_idx == self.active_index {
+            return Ok(());
+        }
+        let (duplication, staging, width, height) =
+            create_duplication_and_staging(&self.device, &self.adapter, target_idx as u32)?;
+        self.duplication = duplication;
+        self.staging = staging;
+        self.width = width;
+        self.height = height;
+        self.active_index = target_idx;
+        self.rgba_buf = Vec::with_capacity((width * height * 4) as usize);
+        if let Ok(mut guard) = self.active_mapping.lock() {
+            *guard = compute_monitor_mapping(&self.monitors, target_idx);
+        }
+        Ok(())
     }
 
     fn capture_frame(&mut self) -> Result<Option<CapturedFrame>, HostError> {
@@ -257,12 +444,23 @@ pub fn create_video_encoder(fps: u32, bitrate: u32) -> Result<Box<dyn VideoEncod
 }
 
 /// Windows input injector backed by Win32 `SendInput` (`MOUSEEVENTF_ABSOLUTE` + scan codes).
-pub struct Win32InputInjector;
+pub struct Win32InputInjector {
+    active_mapping: Option<Arc<Mutex<Win32MonitorMapping>>>,
+}
 
 impl Win32InputInjector {
     #[must_use]
     pub const fn new() -> Self {
-        Self
+        Self {
+            active_mapping: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_monitor_rect(active_mapping: Arc<Mutex<Win32MonitorMapping>>) -> Self {
+        Self {
+            active_mapping: Some(active_mapping),
+        }
     }
 
     fn send_inputs(inputs: &[INPUT]) -> Result<(), HostError> {
@@ -286,12 +484,36 @@ impl Default for Win32InputInjector {
 
 impl InputInjector for Win32InputInjector {
     fn mouse_move(&mut self, x_norm: u16, y_norm: u16) -> Result<(), HostError> {
+        let (dx, dy) = if let Some(mapping) = self
+            .active_mapping
+            .as_ref()
+            .and_then(|m| m.lock().ok().map(|g| *g))
+        {
+            let px = f64::from(mapping.mon_x)
+                + (f64::from(x_norm) / 65535.0) * f64::from(mapping.mon_w.saturating_sub(1));
+            let py = f64::from(mapping.mon_y)
+                + (f64::from(y_norm) / 65535.0) * f64::from(mapping.mon_h.saturating_sub(1));
+            let vx = ((px - f64::from(mapping.vdesk_x))
+                / f64::from(mapping.vdesk_w.saturating_sub(1).max(1))
+                * 65535.0)
+                .round()
+                .clamp(0.0, 65535.0) as i32;
+            let vy = ((py - f64::from(mapping.vdesk_y))
+                / f64::from(mapping.vdesk_h.saturating_sub(1).max(1))
+                * 65535.0)
+                .round()
+                .clamp(0.0, 65535.0) as i32;
+            (vx, vy)
+        } else {
+            (i32::from(x_norm), i32::from(y_norm))
+        };
+
         let input = INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
                 mi: MOUSEINPUT {
-                    dx: i32::from(x_norm),
-                    dy: i32::from(y_norm),
+                    dx,
+                    dy,
                     mouseData: 0,
                     dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
                     time: 0,

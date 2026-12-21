@@ -3,16 +3,20 @@ use std::io::Write;
 use std::os::unix::io::AsRawFd;
 use std::path::Path;
 use std::ptr;
+use std::sync::{Arc, Mutex};
 
 use x11rb::connection::Connection;
+use x11rb::protocol::randr::ConnectionExt as RandrConnectionExt;
 use x11rb::protocol::shm::ConnectionExt as ShmConnectionExt;
 use x11rb::protocol::xproto::{self, ConnectionExt as XprotoConnectionExt, ImageFormat, Window};
 use x11rb::protocol::xtest::ConnectionExt as XtestConnectionExt;
 use x11rb::rust_connection::RustConnection;
 use x11rb::CURRENT_TIME;
 
+use crate::config::MonitorSelection;
+
 use super::openh264_enc::OpenH264Encoder;
-use super::{CapturedFrame, HostError, InputInjector, ScreenCapturer, VideoEncoder};
+use super::{CapturedFrame, HostError, InputInjector, MonitorInfo, ScreenCapturer, VideoEncoder};
 
 /// Converts an X11 32-bit BGRX/BGRA pixel buffer into tightly packed RGBA8888.
 pub fn bgra_to_rgba(src: &[u8], dst: &mut Vec<u8>) {
@@ -26,14 +30,95 @@ pub fn bgra_to_rgba(src: &[u8], dst: &mut Vec<u8>) {
     }
 }
 
+/// Maps normalized `0..=65535` cursor coordinates into integer screen pixels inside `(ox, oy, width, height)`.
+#[must_use]
+pub fn norm_to_screen_rect(
+    x_norm: u16,
+    y_norm: u16,
+    ox: i32,
+    oy: i32,
+    width: u32,
+    height: u32,
+) -> (i16, i16) {
+    let max_x = width.saturating_sub(1);
+    let max_y = height.saturating_sub(1);
+    let rel_x = ((u64::from(x_norm) * u64::from(max_x) + 32767) / 65535) as i32;
+    let rel_y = ((u64::from(y_norm) * u64::from(max_y) + 32767) / 65535) as i32;
+    let px = (ox.saturating_add(rel_x)).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    let py = (oy.saturating_add(rel_y)).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+    (px, py)
+}
+
 /// Maps normalized `0..=65535` cursor coordinates into integer screen pixels `(0..width, 0..height)`.
 #[must_use]
 pub fn norm_to_screen(x_norm: u16, y_norm: u16, width: u32, height: u32) -> (i16, i16) {
-    let max_x = width.saturating_sub(1);
-    let max_y = height.saturating_sub(1);
-    let px = ((u64::from(x_norm) * u64::from(max_x) + 32767) / 65535) as i16;
-    let py = ((u64::from(y_norm) * u64::from(max_y) + 32767) / 65535) as i16;
-    (px, py)
+    norm_to_screen_rect(x_norm, y_norm, 0, 0, width, height)
+}
+
+/// Resolves the target capture rectangle `(x, y, width, height)` for an X11 RandR monitor list.
+#[must_use]
+pub fn resolve_monitor_rect(
+    monitors: &[MonitorInfo],
+    selection: MonitorSelection,
+    root_w: u32,
+    root_h: u32,
+) -> (i32, i32, u32, u32) {
+    match selection {
+        MonitorSelection::All => (0, 0, root_w, root_h),
+        MonitorSelection::Index(idx) => {
+            if monitors.is_empty() {
+                (0, 0, root_w, root_h)
+            } else {
+                let m = &monitors[idx.min(monitors.len() - 1)];
+                (m.x, m.y, m.width, m.height)
+            }
+        }
+    }
+}
+
+fn query_x11_monitors(conn: &RustConnection, root: Window) -> Vec<MonitorInfo> {
+    let Ok(res_cookie) = conn.randr_get_screen_resources_current(root) else {
+        return Vec::new();
+    };
+    let Ok(res) = res_cookie.reply() else {
+        return Vec::new();
+    };
+
+    let mut monitors = Vec::new();
+    for output in res.outputs {
+        let Ok(out_cookie) = conn.randr_get_output_info(output, res.config_timestamp) else {
+            continue;
+        };
+        let Ok(out_info) = out_cookie.reply() else {
+            continue;
+        };
+        if out_info.crtc == 0 {
+            continue;
+        }
+        let Ok(crtc_cookie) = conn.randr_get_crtc_info(out_info.crtc, res.config_timestamp) else {
+            continue;
+        };
+        let Ok(crtc) = crtc_cookie.reply() else {
+            continue;
+        };
+        if crtc.width == 0 || crtc.height == 0 {
+            continue;
+        }
+        let name = String::from_utf8_lossy(&out_info.name).into_owned();
+        monitors.push(MonitorInfo {
+            index: monitors.len(),
+            name: if name.is_empty() {
+                format!("output-{}", monitors.len())
+            } else {
+                name
+            },
+            x: i32::from(crtc.x),
+            y: i32::from(crtc.y),
+            width: u32::from(crtc.width),
+            height: u32::from(crtc.height),
+        });
+    }
+    monitors
 }
 
 struct ShmSegment {
@@ -45,43 +130,98 @@ struct ShmSegment {
 // SAFETY: The SHM mapping is exclusively owned by `X11ShmCapturer` and freed on `Drop`.
 unsafe impl Send for ShmSegment {}
 
-/// X11 desktop capturer using MIT-SHM shared memory when supported, with `GetImage` fallback.
+/// Shared handle tracking the active X11 RandR capture rectangle `(x, y, width, height)`.
+pub type SharedMonitorRect = Arc<Mutex<(i32, i32, u32, u32)>>;
+
+/// X11 desktop capturer using MIT-SHM shared memory when supported, with `GetImage` fallback
+/// and RandR multi-monitor cropping.
 pub struct X11ShmCapturer {
     conn: RustConnection,
     root: Window,
+    root_width: u16,
+    root_height: u16,
+    cap_x: i16,
+    cap_y: i16,
     width: u16,
     height: u16,
+    monitors: Vec<MonitorInfo>,
+    active_rect: SharedMonitorRect,
     shm: Option<ShmSegment>,
     rgba_buf: Vec<u8>,
 }
 
 impl X11ShmCapturer {
-    /// Connects to the default X11 display and initializes MIT-SHM capture if available.
+    /// Connects to the default X11 display and initializes MIT-SHM capture for the full root screen.
     pub fn new() -> Result<Self, HostError> {
+        Self::with_monitor(MonitorSelection::All)
+    }
+
+    /// Connects to the default X11 display and initializes MIT-SHM capture for `selection`.
+    pub fn with_monitor(selection: MonitorSelection) -> Result<Self, HostError> {
         let (conn, screen_num) = x11rb::connect(None)
             .map_err(|e| HostError::Capture(format!("failed to connect to X11 display: {e}")))?;
         let screen = &conn.setup().roots[screen_num];
         let root = screen.root;
-        let width = screen.width_in_pixels;
-        let height = screen.height_in_pixels;
+        let root_width = screen.width_in_pixels;
+        let root_height = screen.height_in_pixels;
+        let monitors = query_x11_monitors(&conn, root);
+        let (rx, ry, rw, rh) = resolve_monitor_rect(
+            &monitors,
+            selection,
+            u32::from(root_width),
+            u32::from(root_height),
+        );
+        let cap_x = rx.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        let cap_y = ry.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        let width = rw.min(u32::from(u16::MAX)) as u16;
+        let height = rh.min(u32::from(u16::MAX)) as u16;
         let size = usize::from(width) * usize::from(height) * 4;
 
         let shm = try_init_shm(&conn, size);
+        let active_rect = Arc::new(Mutex::new((
+            i32::from(cap_x),
+            i32::from(cap_y),
+            u32::from(width),
+            u32::from(height),
+        )));
 
         Ok(Self {
             conn,
             root,
+            root_width,
+            root_height,
+            cap_x,
+            cap_y,
             width,
             height,
+            monitors,
+            active_rect,
             shm,
             rgba_buf: Vec::with_capacity(size),
         })
+    }
+
+    /// Returns a shared handle tracking the active capture rectangle for pointer mapping.
+    #[must_use]
+    pub fn active_rect_handle(&self) -> SharedMonitorRect {
+        Arc::clone(&self.active_rect)
     }
 
     /// Returns whether MIT-SHM zero-copy shared memory capture is active.
     #[must_use]
     pub fn is_shm_active(&self) -> bool {
         self.shm.is_some()
+    }
+
+    fn detach_shm(&mut self) {
+        if let Some(seg) = self.shm.take() {
+            let _ = self.conn.shm_detach(seg.seg_id);
+            let _ = self.conn.flush();
+            // SAFETY: `seg.addr` was obtained from `libc::shmat` and is detached once.
+            unsafe {
+                libc::shmdt(seg.addr.cast::<libc::c_void>());
+            }
+        }
     }
 }
 
@@ -141,14 +281,7 @@ fn try_init_shm(conn: &RustConnection, size: usize) -> Option<ShmSegment> {
 
 impl Drop for X11ShmCapturer {
     fn drop(&mut self) {
-        if let Some(seg) = self.shm.take() {
-            let _ = self.conn.shm_detach(seg.seg_id);
-            let _ = self.conn.flush();
-            // SAFETY: `seg.addr` was obtained from `libc::shmat` and is detached once.
-            unsafe {
-                libc::shmdt(seg.addr.cast::<libc::c_void>());
-            }
-        }
+        self.detach_shm();
     }
 }
 
@@ -157,13 +290,65 @@ impl ScreenCapturer for X11ShmCapturer {
         (u32::from(self.width), u32::from(self.height))
     }
 
+    fn backend_name(&self) -> &'static str {
+        "x11"
+    }
+
+    fn list_monitors(&self) -> Vec<MonitorInfo> {
+        if !self.monitors.is_empty() {
+            return self.monitors.clone();
+        }
+        vec![MonitorInfo {
+            index: 0,
+            name: "X11-root".to_owned(),
+            x: 0,
+            y: 0,
+            width: u32::from(self.root_width),
+            height: u32::from(self.root_height),
+        }]
+    }
+
+    fn select_monitor(&mut self, selection: MonitorSelection) -> Result<(), HostError> {
+        let fresh = query_x11_monitors(&self.conn, self.root);
+        if !fresh.is_empty() {
+            self.monitors = fresh;
+        }
+        let (rx, ry, rw, rh) = resolve_monitor_rect(
+            &self.monitors,
+            selection,
+            u32::from(self.root_width),
+            u32::from(self.root_height),
+        );
+        self.cap_x = rx.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        self.cap_y = ry.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+        let new_w = rw.min(u32::from(u16::MAX)) as u16;
+        let new_h = rh.min(u32::from(u16::MAX)) as u16;
+        if new_w != self.width || new_h != self.height {
+            self.width = new_w;
+            self.height = new_h;
+            let size = usize::from(self.width) * usize::from(self.height) * 4;
+            self.detach_shm();
+            self.shm = try_init_shm(&self.conn, size);
+            self.rgba_buf = Vec::with_capacity(size);
+        }
+        if let Ok(mut guard) = self.active_rect.lock() {
+            *guard = (
+                i32::from(self.cap_x),
+                i32::from(self.cap_y),
+                u32::from(self.width),
+                u32::from(self.height),
+            );
+        }
+        Ok(())
+    }
+
     fn capture_frame(&mut self) -> Result<Option<CapturedFrame>, HostError> {
         if let Some(ref seg) = self.shm {
             self.conn
                 .shm_get_image(
                     self.root,
-                    0,
-                    0,
+                    self.cap_x,
+                    self.cap_y,
                     self.width,
                     self.height,
                     !0u32,
@@ -184,8 +369,8 @@ impl ScreenCapturer for X11ShmCapturer {
                 .get_image(
                     ImageFormat::Z_PIXMAP,
                     self.root,
-                    0,
-                    0,
+                    self.cap_x,
+                    self.cap_y,
                     self.width,
                     self.height,
                     !0u32,
@@ -226,10 +411,15 @@ pub struct XTestInputInjector {
     root: Window,
     width: u32,
     height: u32,
+    active_rect: Option<SharedMonitorRect>,
 }
 
 impl XTestInputInjector {
     pub fn new() -> Result<Self, HostError> {
+        Self::with_active_rect(None)
+    }
+
+    pub fn with_active_rect(active_rect: Option<SharedMonitorRect>) -> Result<Self, HostError> {
         let (conn, screen_num) = x11rb::connect(None)
             .map_err(|e| HostError::Input(format!("failed to connect to X11 for XTest: {e}")))?;
         conn.xtest_get_version(2, 2)
@@ -250,6 +440,7 @@ impl XTestInputInjector {
             root,
             width,
             height,
+            active_rect,
         })
     }
 
@@ -270,7 +461,12 @@ impl XTestInputInjector {
 
 impl InputInjector for XTestInputInjector {
     fn mouse_move(&mut self, x_norm: u16, y_norm: u16) -> Result<(), HostError> {
-        let (px, py) = norm_to_screen(x_norm, y_norm, self.width, self.height);
+        let (ox, oy, w, h) = self
+            .active_rect
+            .as_ref()
+            .and_then(|r| r.lock().ok().map(|g| *g))
+            .unwrap_or((0, 0, self.width, self.height));
+        let (px, py) = norm_to_screen_rect(x_norm, y_norm, ox, oy, w, h);
         self.conn
             .xtest_fake_input(
                 xproto::MOTION_NOTIFY_EVENT,
@@ -557,10 +753,27 @@ pub fn create_input_injector() -> Result<Box<dyn InputInjector>, HostError> {
     Ok(Box::new(XTestInputInjector::new()?))
 }
 
+/// Creates a Linux input injector mapped onto the active X11 RandR monitor rectangle when using XTest.
+pub fn create_input_injector_for_rect(
+    active_rect: SharedMonitorRect,
+) -> Result<Box<dyn InputInjector>, HostError> {
+    if let Ok(uinput) = UinputInputInjector::new() {
+        return Ok(Box::new(uinput));
+    }
+    Ok(Box::new(XTestInputInjector::with_active_rect(Some(
+        active_rect,
+    ))?))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{bgra_to_rgba, create_video_encoder, norm_to_screen};
-    use crate::platform::{CapturedFrame, EncodedPacket};
+    use crate::config::MonitorSelection;
+
+    use super::{
+        bgra_to_rgba, create_video_encoder, norm_to_screen, norm_to_screen_rect,
+        resolve_monitor_rect,
+    };
+    use crate::platform::{CapturedFrame, EncodedPacket, MonitorInfo};
 
     #[test]
     fn test_bgra_to_rgba_conversion() {
@@ -575,6 +788,49 @@ mod tests {
         assert_eq!(norm_to_screen(0, 0, 1920, 1080), (0, 0));
         assert_eq!(norm_to_screen(65535, 65535, 1920, 1080), (1919, 1079));
         assert_eq!(norm_to_screen(32768, 32768, 1920, 1080), (960, 540));
+        assert_eq!(norm_to_screen_rect(0, 0, 1920, 0, 1920, 1080), (1920, 0));
+        assert_eq!(
+            norm_to_screen_rect(65535, 65535, 1920, 0, 1920, 1080),
+            (3839, 1079)
+        );
+    }
+
+    #[test]
+    fn test_resolve_monitor_rect_selects_output_or_all() {
+        let monitors = vec![
+            MonitorInfo {
+                index: 0,
+                name: "DP-1".into(),
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+            MonitorInfo {
+                index: 1,
+                name: "DP-2".into(),
+                x: 1920,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+        ];
+        assert_eq!(
+            resolve_monitor_rect(&monitors, MonitorSelection::Index(0), 3840, 1080),
+            (0, 0, 1920, 1080)
+        );
+        assert_eq!(
+            resolve_monitor_rect(&monitors, MonitorSelection::Index(1), 3840, 1080),
+            (1920, 0, 1920, 1080)
+        );
+        assert_eq!(
+            resolve_monitor_rect(&monitors, MonitorSelection::Index(9), 3840, 1080),
+            (1920, 0, 1920, 1080)
+        );
+        assert_eq!(
+            resolve_monitor_rect(&monitors, MonitorSelection::All, 3840, 1080),
+            (0, 0, 3840, 1080)
+        );
     }
 
     #[test]

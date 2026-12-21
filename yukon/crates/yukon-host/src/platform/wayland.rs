@@ -1065,6 +1065,10 @@ impl ScreenCapturer for WaylandPipeWireCapturer {
             .unwrap_or((0, 0))
     }
 
+    fn backend_name(&self) -> &'static str {
+        "wayland"
+    }
+
     fn capture_frame(&mut self) -> Result<Option<CapturedFrame>, HostError> {
         if let Ok(err) = self.shared.stream_error.lock() {
             if let Some(msg) = err.as_ref() {
