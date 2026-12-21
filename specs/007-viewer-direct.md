@@ -1,6 +1,6 @@
 # 007 — Remote viewer direct mode
 
-- Status: `implementing`
+- Status: `done`
 - Depends on: `004`, `006`
 
 ## Goal
@@ -56,4 +56,4 @@ Check a box only in the change that implements that task. One change implements 
 
 - [x] 007.1 Implement `remote-viewer` direct CLI and E2E connection — parse `--ip`, load/generate `viewer.key`/`viewer.pub`, connect with `TCP_NODELAY = true`, and run `initiate_handshake`.
 - [x] 007.2 Implement `openh264` decoder and YUV420p → RGBA converter — add `crates/remote-viewer/src/video.rs` with unit test decoding an encoded keyframe.
-- [ ] 007.3 Implement `winit` + framebuffer UI, normalized input, and local shortcuts — render frames preserving aspect ratio, normalize mouse coordinates to `VideoRect`, and intercept `Ctrl+Alt+Shift+Q` and `Ctrl+Alt+Shift+F` with unit tests.
+- [x] 007.3 Implement `winit` + framebuffer UI, normalized input, and local shortcuts — render frames preserving aspect ratio, normalize mouse coordinates to `VideoRect`, and intercept `Ctrl+Alt+Shift+Q` and `Ctrl+Alt+Shift+F` with unit tests.
