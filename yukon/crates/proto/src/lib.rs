@@ -4,6 +4,7 @@ pub mod error;
 pub mod frame;
 pub mod packet;
 pub mod payload;
+pub mod transport;
 
 pub use error::ProtoError;
 pub use frame::{FrameHeader, HEADER_LEN, MAX_PAYLOAD_LEN, PROTOCOL_MAGIC};
@@ -12,6 +13,7 @@ pub use payload::{
     AuthChallenge, AuthResponse, KeyEvent, LookupHost, LookupResult, MouseButton, MouseMove,
     MouseScroll, RegisterHost, RelayToken,
 };
+pub use transport::{configure_socket, read_raw_frame, write_raw_frame};
 
 #[cfg(test)]
 mod tests {
