@@ -92,6 +92,9 @@ pub trait ScreenCapturer: Send {
     fn select_monitor(&mut self, _selection: MonitorSelection) -> Result<(), HostError> {
         Ok(())
     }
+
+    /// Called when the last viewer disconnects and the capture loop enters idle mode.
+    fn on_idle(&mut self) {}
 }
 
 /// Platform H.264 video encoder abstraction.
@@ -168,9 +171,7 @@ pub async fn create_default_desktop_backends(
     capture: CaptureBackend,
     monitor: MonitorSelection,
     fps: u32,
-    reselect: bool,
-    managed: bool,
-    shutdown_notify: Arc<Notify>,
+    disconnect_viewers: Arc<Notify>,
 ) -> (
     Result<Box<dyn ScreenCapturer>, HostError>,
     Result<Box<dyn InputInjector>, HostError>,
@@ -185,9 +186,7 @@ pub async fn create_default_desktop_backends(
                 (cap, inj)
             }
             CaptureBackend::Wayland => {
-                match wayland::create_wayland_backends(fps, reselect, managed, shutdown_notify)
-                    .await
-                {
+                match wayland::create_wayland_backends(fps, disconnect_viewers).await {
                     Ok((capturer, Some(injector))) => (Ok(capturer), Ok(injector)),
                     Ok((capturer, None)) => (Ok(capturer), linux::create_input_injector()),
                     Err(err) => (Err(err), linux::create_input_injector()),
@@ -214,14 +213,7 @@ pub async fn create_default_desktop_backends(
                     }
                 }
                 if wayland::is_wayland_session() {
-                    return match wayland::create_wayland_backends(
-                        fps,
-                        reselect,
-                        managed,
-                        shutdown_notify,
-                    )
-                    .await
-                    {
+                    return match wayland::create_wayland_backends(fps, disconnect_viewers).await {
                         Ok((capturer, Some(injector))) => (Ok(capturer), Ok(injector)),
                         Ok((capturer, None)) => (Ok(capturer), linux::create_input_injector()),
                         Err(err) => (Err(err), linux::create_input_injector()),
@@ -240,7 +232,7 @@ pub async fn create_default_desktop_backends(
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = (capture, fps, reselect, managed, shutdown_notify);
+        let _ = (capture, fps, disconnect_viewers);
         match windows::DxgiCapturer::with_monitor(monitor) {
             Ok(cap) => {
                 let rect_handle = cap.active_rect_handle();
@@ -258,7 +250,7 @@ pub async fn create_default_desktop_backends(
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
-        let _ = (capture, monitor, fps, reselect, managed, shutdown_notify);
+        let _ = (capture, monitor, fps, disconnect_viewers);
         (create_default_capturer(), create_default_input_injector())
     }
 }

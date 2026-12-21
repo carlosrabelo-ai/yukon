@@ -13,7 +13,7 @@ Ultra-lightweight native Rust remote desktop suite with direct IP-to-IP streamin
 - Native desktop capture across Linux Wayland (xdg-desktop-portal + PipeWire), zero-prompt Linux DRM/KMS (linear + GPU-tiled DMA-BUF via `dlopen`), Linux X11 (MIT-SHM + RandR), and Windows DXGI with cross-platform multi-monitor selection
 - On-demand screen capture and H.264 encoding that stay idle with zero CPU usage when no viewer is connected
 - Administrator-protected managed service mode (`systemd` on Linux and Windows Service via Win32 SCM) with `--view-only` input gating and salted SHA-256 admin password hashing (`--hash-password`)
-- Embedded pure-Rust local Web Control Panel (`127.0.0.1`) for live monitor switching, view-only vs remote-control toggling, viewer password rotation, and admin-authenticated shutdown
+- Embedded pure-Rust Web Control Panel (`0.0.0.0:4096` by default) for live monitor switching, view-only vs remote-control toggling, viewer password rotation, and admin-authenticated shutdown
 - Native `winit` and `softbuffer` viewer with aspect-ratio letterboxing, normalized cursor input, and local shortcut interception
 - Stripped, size-optimized native binaries built with static OpenH264 and zero OpenSSL, FFmpeg, Electron, or WebView dependencies
 
@@ -69,20 +69,19 @@ make build-windows
 
 #### Quick Start with Host Password (Zero Key Files)
 
-1. Start the host agent on the target machine — with no auth flags it generates an ephemeral session password (`xxxx-xxxx`), or you can set a fixed password via `--password`, `--password-file`, or `YUKON_PASSWORD`:
+1. Save options in `host.conf` (`~/.config/yukon/host.conf`, or `/etc/yukon/host.conf` when running as `root`), then start the host agent with `--listen` (default listen `0.0.0.0:4095`, Web Control Panel `0.0.0.0:4096`). Running `yukon-host` with no arguments prints `--help`; configuration flags without `--listen` save to `host.conf` and exit; with `--listen`, they save and run:
 
 ```bash
-yukon-host --listen 0.0.0.0:21118 --fps 30 --bitrate 2000000
-# Or with a fixed password:
-yukon-host --listen 0.0.0.0:21118 --password "my-lan-secret"
+yukon-host --password "my-lan-secret"   # saves psk:<64-hex> to host.conf and exits
+yukon-host --listen                     # starts the host using host.conf (default 0.0.0.0:4095)
 ```
 
-On interactive Wayland desktops (e.g. GNOME/KDE), `yukon-host` automatically negotiates `xdg-desktop-portal` + PipeWire and caches the portal `restore_token` at `~/.config/yukon/wayland-portal.token`. Pass `--reselect` to force the screen/input sharing dialog again.
+On interactive Wayland desktops (e.g. GNOME/KDE), `yukon-host` opens `xdg-desktop-portal` + PipeWire strictly on demand when a viewer connects and closes the portal session as soon as the viewer disconnects — so no sharing tray indicator appears while idle, and clicking the indicator to stop sharing disconnects the active viewer while keeping `yukon-host` online for future connections.
 
 2. Connect directly from the viewer (prompts securely with echo disabled, or accepts `--password` / `YUKON_PASSWORD`):
 
 ```bash
-yukon-viewer --ip 192.168.1.50:21118
+yukon-viewer --ip 192.168.1.50:4095
 ```
 
 #### Passwordless Access with OpenSSH Keys (`~/.ssh`)
@@ -103,7 +102,7 @@ yukon-viewer --ip 192.168.1.50:21118 -i ~/.ssh/id_ed25519
 
 ### Managed / Classroom Deployment and Local Control Panel
 
-For unattended machines, labs, and classrooms where unprivileged desktop users must not terminate `yukon-host` or dismiss Wayland screen-sharing popups, run `yukon-host` as a system service with `--managed` and the embedded local Control Panel (`--control-listen 127.0.0.1:4051`).
+For unattended machines, labs, and classrooms where unprivileged desktop users must not terminate `yukon-host` or dismiss Wayland screen-sharing popups, run `yukon-host` as a system service with `--managed` and the embedded Web Control Panel (`0.0.0.0:4096` by default, or `--control-listen 127.0.0.1:4096` / `off`).
 
 #### 1. Generate a Salted Admin Password Hash
 
@@ -140,7 +139,7 @@ Restart-Service YukonHost
 
 #### 4. Use the Embedded Local Web Control Panel
 
-Open `http://127.0.0.1:4051` in any local browser (works offline with zero external assets):
+Open `http://<host-ip>:4096` (or `http://127.0.0.1:4096`) in any browser (works offline with zero external assets):
 
 - View live status (listening address, active viewers, capture backend, active resolution, and mode).
 - Unlock administrator controls with the admin password (issues an `HttpOnly; SameSite=Strict` session cookie; wrong attempts incur a 500 ms delay).
@@ -150,8 +149,8 @@ Open `http://127.0.0.1:4051` in any local browser (works offline with zero exter
 CLI / script automation is also supported via the `X-Yukon-Admin-Password` header:
 
 ```bash
-curl -s http://127.0.0.1:4051/api/status
-curl -s -X POST http://127.0.0.1:4051/api/config \
+curl -s http://127.0.0.1:4096/api/status
+curl -s -X POST http://127.0.0.1:4096/api/config \
   -H "X-Yukon-Admin-Password: your-admin-password" \
   -H "Content-Type: application/json" \
   -d '{"selected_monitor":"1","allow_input":false}'
@@ -196,13 +195,13 @@ These shortcuts are intercepted locally by `yukon-viewer` and are never forwarde
 
 ### Config File (`--config <path>`)
 
-`yukon-host` accepts a `key = value` INI-style configuration file (CLI flags always override file values). See `packaging/linux/host.conf.example` and `packaging/windows/host.conf.example`:
+`yukon-host` automatically loads `~/.config/yukon/host.conf` (or `/etc/yukon/host.conf` when running as `root`, or `%ProgramData%\Yukon\host.conf` on Windows) if present, or an explicit `--config <path>`. Configuration flags (`--password`, `--view-only`, `--fps`, `--bitrate`, etc.) persist to `host.conf`: without `--listen` they save and exit; with `--listen [ip:port]` they save and start serving. See `packaging/linux/host.conf.example` and `packaging/windows/host.conf.example`:
 
 ```ini
-listen = 0.0.0.0:4050
-password = classroom-viewer-secret
+listen = 0.0.0.0:4095
+password = psk:<64-hex>
 admin_password = sha256:<salt>:<digest>
-control_listen = 127.0.0.1:4051
+control_listen = 0.0.0.0:4096
 managed = true
 view_only = true
 capture = auto
@@ -213,9 +212,9 @@ bitrate = 2000000
 
 ### Authentication & Capture Options
 
-- **Host Password** — configured via `--password <secret>`, `--password-file <path>`, or `YUKON_PASSWORD`. When no auth flag is provided in interactive mode, an ephemeral `xxxx-xxxx` session password is generated automatically on startup (disable with `--no-random-password`; `--managed` requires explicit auth). Passwords never cross the wire in plaintext and failed attempts incur a 500 ms responder delay.
+- **Host Password** — configured via `--password <secret>` (automatically persisted encrypted as `psk:<64-hex>` in `host.conf`), `password = psk:<64-hex>` in `host.conf`, or `YUKON_PASSWORD`. When no auth flag or config password is provided in interactive mode, an ephemeral `xxxx-xxxx` session password is generated automatically on startup (`--managed` requires explicit auth). Passwords never cross the wire in plaintext and failed attempts incur a 500 ms responder delay.
 - **OpenSSH Ed25519 Keys (`~/.ssh`)** — pass `--ssh-auth` (uses `~/.ssh/authorized_keys`) or `--authorized-keys <file>` on `yukon-host`. Standard `ssh-ed25519` lines (non-Ed25519 entries like `ssh-rsa` are skipped cleanly) and legacy 64-char hex keys are supported and hot-reloaded on every connection. On `yukon-viewer`, `~/.ssh/id_ed25519` is auto-detected (or pass `-i <path>`), including passphrase-protected keys.
-- **Administrator Password** — configured via `--admin-password`, `--admin-password-file`, or `YUKON_ADMIN_PASSWORD` (plaintext or salted `sha256:<salt>:<digest>` from `--hash-password`). Protects mutating Control Panel endpoints (`POST /api/config`, `POST /api/shutdown`) with constant-time verification and a 500 ms failure delay.
+- **Administrator Password** — configured via `--admin-password` (automatically persisted hashed as `sha256:<salt>:<digest>` in `host.conf`), `admin_password` in `host.conf`, or `YUKON_ADMIN_PASSWORD`. Protects mutating Control Panel endpoints (`POST /api/config`, `POST /api/shutdown`) with constant-time verification and a 500 ms failure delay.
 - **Capture & Monitor Selection** — `--capture auto|drm|wayland|x11` and `--monitor <index|all>` choose the desktop capture backend and target output; `--view-only` starts with remote mouse/keyboard input blocked while keeping video streaming active.
 - **Rendezvous Host Allowlist** — `yukon-server --auth-hosts <file>` accepts both `ssh-ed25519` and 64-char hex Ed25519 public keys; `yukon-host` generates `host.key`/`host.pub` (mode `0600` on Unix) only when `--server` or `--key-dir` is used.
 

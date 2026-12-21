@@ -290,3 +290,49 @@ async fn test_authorized_keys_hot_reloads_without_restart() {
     server_task.abort();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn test_disconnect_all_viewers_closes_active_session_and_keeps_host_accepting() {
+    let policy = HostAuthPolicy::password_only("tray-stop-secret");
+    let (state, _cmd_rx) = HostState::with_policy_and_delay(policy, Duration::ZERO);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let server_task = tokio::spawn(run_direct_listener(listener, Arc::clone(&state)));
+
+    // 1. Connect first viewer.
+    let s1 = TcpStream::connect(addr).await.unwrap();
+    configure_socket(&s1).unwrap();
+    let mut c1 = initiate_handshake_password(s1, "tray-stop-secret")
+        .await
+        .unwrap();
+    wait_for_viewer_count(&state, 1).await;
+
+    // 2. Simulate desktop sharing indicator stop: disconnect active viewers without stopping host.
+    state.disconnect_all_viewers();
+    let eof_res = timeout(Duration::from_secs(1), c1.recv_packet())
+        .await
+        .unwrap();
+    assert!(eof_res.is_err());
+    wait_for_viewer_count(&state, 0).await;
+
+    // 3. Host listener remains online and accepts a subsequent viewer connection.
+    let s2 = TcpStream::connect(addr).await.unwrap();
+    configure_socket(&s2).unwrap();
+    let mut c2 = initiate_handshake_password(s2, "tray-stop-secret")
+        .await
+        .unwrap();
+    wait_for_viewer_count(&state, 1).await;
+
+    c2.send_packet(PacketType::Ping, 9, b"again").await.unwrap();
+    let (hdr, body) = timeout(Duration::from_secs(1), c2.recv_packet())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(hdr.msg_type, PacketType::Pong);
+    assert_eq!(body, b"again");
+
+    drop(c2);
+    wait_for_viewer_count(&state, 0).await;
+    server_task.abort();
+}

@@ -47,7 +47,7 @@ if (-not (Test-Path -LiteralPath $ConfigPath)) {
     }
 }
 
-$BinCmd = "`"$BinaryPath`" --config `"$ConfigPath`" --managed --service"
+$BinCmd = "`"$BinaryPath`" --config `"$ConfigPath`" --listen --service"
 
 $existing = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 if ($existing) {
@@ -64,4 +64,4 @@ sc.exe description $ServiceName "Yukon lightweight remote desktop host agent (ma
 sc.exe failure $ServiceName reset= 86400 actions= restart/3000/restart/3000/restart/5000 | Out-Null
 sc.exe start $ServiceName | Out-Null
 
-Write-Host "Service '$ServiceName' installed and started. Local Control Panel: http://127.0.0.1:4051"
+Write-Host "Service '$ServiceName' installed and started. Control Panel: http://127.0.0.1:4096"

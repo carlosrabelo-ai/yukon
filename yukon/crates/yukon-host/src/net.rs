@@ -43,6 +43,7 @@ pub struct HostState {
     pub selected_monitor: Arc<Mutex<MonitorSelection>>,
     pub pending_monitor_switch: Arc<Mutex<Option<MonitorSelection>>>,
     pub viewer_notify: Arc<Notify>,
+    pub disconnect_viewers: Arc<Notify>,
     pub video_tx: broadcast::Sender<VideoFramePacket>,
     pub cmd_tx: mpsc::Sender<ViewerCommand>,
 }
@@ -78,6 +79,7 @@ impl HostState {
             selected_monitor: Arc::new(Mutex::new(MonitorSelection::Index(0))),
             pending_monitor_switch: Arc::new(Mutex::new(None)),
             viewer_notify: Arc::new(Notify::new()),
+            disconnect_viewers: Arc::new(Notify::new()),
             video_tx,
             cmd_tx,
         });
@@ -127,6 +129,11 @@ impl HostState {
         }
         self.viewer_notify.notify_waiters();
     }
+
+    /// Terminates all currently connected viewer sessions while keeping the host listener online.
+    pub fn disconnect_all_viewers(&self) {
+        self.disconnect_viewers.notify_waiters();
+    }
 }
 
 /// RAII guard that increments `active_viewers` on authentication and decrements on drop.
@@ -165,12 +172,18 @@ pub async fn handle_viewer_session(
         accept_handshake_with_policy(stream, &policy, state.auth_failure_delay).await?;
     // Subscribe BEFORE waking the capture loop so the initial keyframe is never missed.
     let mut video_rx = state.video_tx.subscribe();
+    let disconnect = state.disconnect_viewers.notified();
+    tokio::pin!(disconnect);
     let _guard = ActiveViewerGuard::acquire(&state);
 
     let (mut reader, mut writer) = encrypted.split_with(TcpStream::into_split);
 
     loop {
         tokio::select! {
+            _ = &mut disconnect => {
+                println!("yukon-host: disconnecting active viewer session");
+                break;
+            }
             video = video_rx.recv() => {
                 match video {
                     Ok(frame) => {

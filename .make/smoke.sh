@@ -64,7 +64,9 @@ echo "==> yukon-server listening on $RDV_ADDR"
 
 echo "==> Starting yukon-host (id=smoke-host)..."
 "$HOST_BIN" \
+    --config "$TMP_DIR/host.conf" \
     --listen 127.0.0.1:0 \
+    --control-listen off \
     --server "$RDV_ADDR" \
     --id smoke-host \
     --key-dir "$TMP_DIR" >"$TMP_DIR/host.log" 2>&1 &

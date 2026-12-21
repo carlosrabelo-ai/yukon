@@ -1,17 +1,17 @@
 # Yukon Host managed configuration for Windows (install at C:\ProgramData\Yukon\host.conf)
 
-# Address for direct viewer connections
-listen = 0.0.0.0:4050
+# Address for direct viewer connections (default: 0.0.0.0:4095)
+listen = 0.0.0.0:4095
 
-# Viewer authentication (choose password, authorized_keys, or both)
-password = change-me-classroom-password
+# Viewer authentication (running 'yukon-host.exe --password <secret>' writes psk:<64-hex> here automatically)
+password = psk:0000000000000000000000000000000000000000000000000000000000000000
 # authorized_keys = C:\ProgramData\Yukon\authorized_keys
 
-# Administrator password protecting the local Control Panel (generate with: yukon-host.exe --hash-password)
+# Administrator password protecting the Control Panel (generate with: yukon-host.exe --hash-password)
 admin_password = sha256:00000000000000000000000000000000:0000000000000000000000000000000000000000000000000000000000000000
 
-# Embedded local Web Control Panel (bind to loopback only)
-control_listen = 127.0.0.1:4051
+# Embedded Web Control Panel (default: 0.0.0.0:4096, or 'off' to disable)
+control_listen = 0.0.0.0:4096
 
 # Managed / classroom defaults
 managed = true

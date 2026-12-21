@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,9 +16,9 @@ use rand::RngCore;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
-use yukon_proto::{encode_hex, DEFAULT_AUTH_FAILURE_DELAY};
+use yukon_proto::{encode_hex, encode_password_psk, DEFAULT_AUTH_FAILURE_DELAY};
 
-use crate::config::{AdminCredential, MonitorSelection};
+use crate::config::{persist_config_entry, AdminCredential, MonitorSelection};
 use crate::net::HostState;
 
 const INDEX_HTML: &str = include_str!("control_panel.html");
@@ -33,6 +34,7 @@ pub struct ControlPanelContext {
     pub rendezvous_id: Option<String>,
     pub managed: bool,
     pub admin_credential: Option<AdminCredential>,
+    pub config_path: Option<PathBuf>,
     pub auth_failure_delay: Duration,
     pub shutdown_notify: Arc<Notify>,
     sessions: Mutex<HashSet<String>>,
@@ -47,6 +49,7 @@ impl ControlPanelContext {
         rendezvous_id: Option<String>,
         managed: bool,
         admin_credential: Option<AdminCredential>,
+        config_path: Option<PathBuf>,
         shutdown_notify: Arc<Notify>,
     ) -> Arc<Self> {
         Self::with_failure_delay(
@@ -55,12 +58,14 @@ impl ControlPanelContext {
             rendezvous_id,
             managed,
             admin_credential,
+            config_path,
             DEFAULT_AUTH_FAILURE_DELAY,
             shutdown_notify,
         )
     }
 
     /// Creates a Control Panel context with a custom auth failure delay (useful in tests).
+    #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub fn with_failure_delay(
         state: Arc<HostState>,
@@ -68,6 +73,7 @@ impl ControlPanelContext {
         rendezvous_id: Option<String>,
         managed: bool,
         admin_credential: Option<AdminCredential>,
+        config_path: Option<PathBuf>,
         auth_failure_delay: Duration,
         shutdown_notify: Arc<Notify>,
     ) -> Arc<Self> {
@@ -77,6 +83,7 @@ impl ControlPanelContext {
             rendezvous_id,
             managed,
             admin_credential,
+            config_path,
             auth_failure_delay,
             shutdown_notify,
             sessions: Mutex::new(HashSet::new()),
@@ -375,7 +382,16 @@ async fn route_request(req: &HttpRequest, ctx: &ControlPanelContext) -> (HttpRes
             if let Some(val) = fields.get("viewer_password") {
                 match val {
                     JsonVal::Str(pw) if !pw.is_empty() => {
-                        ctx.state.set_viewer_password(Some(pw.clone()));
+                        let encoded = encode_password_psk(pw);
+                        ctx.state.set_viewer_password(Some(encoded.clone()));
+                        if let Some(ref cfg_path) = ctx.config_path {
+                            if let Err(err) = persist_config_entry(cfg_path, "password", &encoded) {
+                                eprintln!(
+                                    "yukon-host: failed to persist viewer password to {}: {err}",
+                                    cfg_path.display()
+                                );
+                            }
+                        }
                     }
                     _ => {
                         return (
@@ -903,10 +919,11 @@ mod tests {
 
         let ctx = ControlPanelContext::with_failure_delay(
             Arc::clone(&state),
-            "0.0.0.0:4050".parse().unwrap(),
+            "0.0.0.0:4095".parse().unwrap(),
             Some("lab-pc-01".to_owned()),
             true,
             Some(cred),
+            None,
             Duration::from_millis(120),
             Arc::clone(&shutdown),
         );
@@ -1003,7 +1020,7 @@ mod tests {
         );
         assert_eq!(
             state.auth_policy_snapshot().password.as_deref(),
-            Some("new-class-pw")
+            Some(yukon_proto::encode_password_psk("new-class-pw").as_str())
         );
 
         // 7. Header-authenticated POST /api/shutdown triggers shutdown_notify.

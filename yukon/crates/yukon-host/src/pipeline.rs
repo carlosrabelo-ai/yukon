@@ -88,6 +88,17 @@ pub async fn run_capture_loop(
 
     loop {
         if state.active_viewer_count() == 0 {
+            if let Some((mut cap, enc)) = worker_pair.take() {
+                let Ok((cap, enc)) = tokio::task::spawn_blocking(move || {
+                    cap.on_idle();
+                    (cap, enc)
+                })
+                .await
+                else {
+                    break;
+                };
+                worker_pair = Some((cap, enc));
+            }
             state.viewer_notify.notified().await;
             keyframe_flag.store(true, Ordering::SeqCst);
             continue;

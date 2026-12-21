@@ -69,7 +69,7 @@ The host isolates OS-specific code behind three `Send` traits (`ScreenCapturer`,
 
 - In `auto` mode on Linux:
   1. When running privileged (`euid == 0`, e.g. under `systemd`), tries `DrmKmsCapturer` + `/dev/uinput` first for zero-prompt capture on both Wayland and X11.
-  2. Otherwise, when `WAYLAND_DISPLAY` or `XDG_SESSION_TYPE=wayland` is present, negotiates `org.freedesktop.portal.RemoteDesktop` + `ScreenCast` (falling back to `ScreenCast`-only) with persisted `restore_token` (`--reselect` clears it).
+  2. Otherwise, when `WAYLAND_DISPLAY` or `XDG_SESSION_TYPE=wayland` is present, negotiates `org.freedesktop.portal.RemoteDesktop` + `ScreenCast` (falling back to `ScreenCast`-only) with persisted `restore_token`. Clicking the desktop sharing indicator (`Session::Closed`) never terminates `yukon-host`: the host stays online accepting connections, releases idle sessions when a `restore_token` is present (`ScreenCapturer::on_idle`), and re-establishes PipeWire capture automatically on active viewers.
   3. Otherwise uses `X11ShmCapturer` with X11 RandR monitor cropping.
 - All runtime Linux libraries (`libpipewire-0.3.so.0`, `libgbm.so.1`, `libEGL.so.1`, `libGLESv2.so.2`) are loaded dynamically via `dlopen`, requiring zero C `-dev` headers at compile time.
 
@@ -83,8 +83,8 @@ The host isolates OS-specific code behind three `Send` traits (`ScreenCapturer`,
 
 ## Managed Mode, Embedded Control Panel, and System Services
 
-- **Configuration & Admin Hashing (`config.rs`)**: `--config <path>` parses a pure-Rust `key = value` `host.conf` (CLI flags override file settings). `yukon-host --hash-password` generates salted `sha256:<hex_salt>:<hex_digest>` hashes (10,000 SHA-256 rounds, verified in constant time).
-- **Local Web Control Panel (`control.rs` + `control_panel.html`)**: Enabled with `--control-listen 127.0.0.1:4051` directly on `tokio::net::TcpListener` with zero external web frameworks or CDN assets.
+- **Configuration & Credential Persistence (`config.rs`)**: Automatically loads `~/.config/yukon/host.conf` (or `/etc/yukon/host.conf` as `root`, or `%ProgramData%\Yukon\host.conf` on Windows) unless overridden via `--config <path>`. Defaults are `--listen 0.0.0.0:4095` and `--control-listen 0.0.0.0:4096`. Passing `--password` persists the pre-derived `psk:<64-hex>` token in `host.conf` (`0600`), and `--admin-password` / `--hash-password` stores salted `sha256:<hex_salt>:<hex_digest>` hashes (10,000 SHA-256 rounds, verified in constant time).
+- **Web Control Panel (`control.rs` + `control_panel.html`)**: Enabled by default on `0.0.0.0:4096` (configurable via `--control-listen <addr|off>`) directly on `tokio::net::TcpListener` with zero external web frameworks or CDN assets.
   - `GET /` serves the embedded HTML/CSS/JS interface; `GET /api/status` reports non-sensitive runtime status (monitors, active viewers, backend, input mode, auth state).
   - `POST /api/auth` validates the admin password (constant time + 500 ms delay on failure) and sets an ephemeral 256-bit `HttpOnly; SameSite=Strict` cookie; `X-Yukon-Admin-Password` is also accepted for automation.
   - `POST /api/config` (admin auth required) toggles `allow_input`, triggers live monitor switching, and optionally rotates the viewer password in `HostState`.

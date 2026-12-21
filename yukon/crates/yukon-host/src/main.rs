@@ -7,7 +7,8 @@ use std::sync::Arc;
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use yukon_host::config::{
-    hash_admin_password, load_identity, parse_args, CliAction, HostConfig, USAGE,
+    hash_admin_password, load_identity, parse_args, persist_config_entries,
+    persist_host_config_writes, CliAction, HostConfig, USAGE,
 };
 use yukon_host::control::{run_control_server, ControlPanelContext};
 use yukon_host::net::{run_direct_listener, HostState, ViewerCommand};
@@ -47,6 +48,25 @@ async fn run_host(config: HostConfig, shutdown_notify: Arc<Notify>) -> ExitCode 
         // SAFETY: Ignoring SIGHUP so managed daemon survives terminal closure.
         unsafe {
             libc::signal(libc::SIGHUP, libc::SIG_IGN);
+        }
+    }
+
+    match persist_host_config_writes(&config) {
+        Ok(Some(path)) => {
+            let keys: Vec<&str> = config
+                .pending_config_writes
+                .iter()
+                .map(|(k, _)| k.as_str())
+                .collect();
+            println!(
+                "yukon-host: saved [{}] to {}",
+                keys.join(", "),
+                path.display()
+            );
+        }
+        Ok(None) => {}
+        Err(err) => {
+            eprintln!("yukon-host: warning: failed to save options to config file: {err}");
         }
     }
 
@@ -140,11 +160,6 @@ async fn run_host(config: HostConfig, shutdown_notify: Arc<Notify>) -> ExitCode 
     }
 
     if let Some(control_addr) = config.control_listen {
-        if !control_addr.ip().is_loopback() {
-            eprintln!(
-                "yukon-host: warning: control panel listening on non-loopback address {control_addr}"
-            );
-        }
         let control_listener = match TcpListener::bind(control_addr).await {
             Ok(l) => l,
             Err(err) => {
@@ -160,6 +175,7 @@ async fn run_host(config: HostConfig, shutdown_notify: Arc<Notify>) -> ExitCode 
             config.rendezvous.as_ref().map(|r| r.host_id.clone()),
             config.managed,
             identity.admin_credential.clone(),
+            config.resolved_config_path.clone(),
             Arc::clone(&shutdown_notify),
         );
         tokio::spawn(async move {
@@ -173,9 +189,7 @@ async fn run_host(config: HostConfig, shutdown_notify: Arc<Notify>) -> ExitCode 
         config.capture,
         config.monitor,
         config.fps,
-        config.reselect,
-        config.managed,
-        Arc::clone(&shutdown_notify),
+        Arc::clone(&state.disconnect_viewers),
     )
     .await;
 
@@ -194,13 +208,20 @@ async fn run_host(config: HostConfig, shutdown_notify: Arc<Notify>) -> ExitCode 
             if let Ok(mut mons) = state.monitors.lock() {
                 *mons = capturer.list_monitors();
             }
-            println!(
-                "yukon-host capture active: backend={} ({}x{}, monitors={})",
-                capturer.backend_name(),
-                capturer.dimensions().0,
-                capturer.dimensions().1,
-                capturer.list_monitors().len(),
-            );
+            if capturer.dimensions() == (0, 0) {
+                println!(
+                    "yukon-host capture ready: backend={} (on-demand; starts when viewer connects)",
+                    capturer.backend_name(),
+                );
+            } else {
+                println!(
+                    "yukon-host capture active: backend={} ({}x{}, monitors={})",
+                    capturer.backend_name(),
+                    capturer.dimensions().0,
+                    capturer.dimensions().1,
+                    capturer.list_monitors().len(),
+                );
+            }
             tokio::spawn(run_capture_loop(
                 Arc::clone(&state),
                 config.fps,
@@ -281,6 +302,23 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Ok(CliAction::SaveConfig(save)) => {
+            match persist_config_entries(&save.config_path, &save.entries) {
+                Ok(()) => {
+                    let keys: Vec<&str> = save.entries.iter().map(|(k, _)| k.as_str()).collect();
+                    println!(
+                        "yukon-host: saved [{}] to {}",
+                        keys.join(", "),
+                        save.config_path.display()
+                    );
+                    ExitCode::SUCCESS
+                }
+                Err(err) => {
+                    eprintln!("yukon-host: failed to save configuration: {err}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Ok(CliAction::Run(config)) => {
             if config.service {
                 match run_windows_service(*config, run_host_blocking) {

@@ -12,7 +12,7 @@ use x25519_dalek::{EphemeralSecret, PublicKey};
 
 use crate::cipher::EncryptedStream;
 use crate::error::ProtoError;
-use crate::keys::load_authorized_keys;
+use crate::keys::{decode_hex_32, encode_hex, load_authorized_keys};
 use crate::packet::PacketType;
 use crate::payload::{AuthChallenge, AuthResponse, AUTH_METHOD_ED25519, AUTH_METHOD_PASSWORD};
 use crate::transport::{read_raw_frame, write_raw_frame};
@@ -20,6 +20,8 @@ use crate::transport::{read_raw_frame, write_raw_frame};
 const TRANSCRIPT_DOMAIN_V1: &[u8; 8] = b"yukon-v1";
 const TRANSCRIPT_DOMAIN_V2: &[u8; 8] = b"yukon-v2";
 const PSK_DOMAIN: &[u8] = b"yukon-psk-v1";
+/// Prefix used when storing a pre-derived password PSK in configuration files.
+pub const PASSWORD_PSK_PREFIX: &str = "psk:";
 const INFO_PROOF_PREFIX: &[u8] = b"proof";
 const INFO_RESPONDER_TO_INITIATOR: &[u8] = b"r2i";
 const INFO_INITIATOR_TO_RESPONDER: &[u8] = b"i2r";
@@ -131,7 +133,9 @@ fn build_password_transcript(nonce: &[u8; 32], pub_r: &[u8; 32], pub_i: &[u8; 32
     transcript
 }
 
-fn derive_psk(password: &str) -> [u8; 32] {
+/// Derives the 32-byte protocol PSK from a plaintext viewer password.
+#[must_use]
+pub fn derive_password_psk(password: &str) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(PSK_DOMAIN);
     hasher.update(password.as_bytes());
@@ -139,6 +143,35 @@ fn derive_psk(password: &str) -> [u8; 32] {
     let mut out = [0u8; 32];
     out.copy_from_slice(&digest);
     out
+}
+
+/// Encodes a viewer password as `psk:<64-hex>` for safe storage in configuration files.
+///
+/// If `password` is already a valid `psk:<64-hex>` string, it is returned normalized as-is.
+#[must_use]
+pub fn encode_password_psk(password: &str) -> String {
+    if let Some(hex) = password.strip_prefix(PASSWORD_PSK_PREFIX) {
+        if let Ok(bytes) = decode_hex_32(hex) {
+            return format!("{PASSWORD_PSK_PREFIX}{}", encode_hex(&bytes));
+        }
+    }
+    format!(
+        "{PASSWORD_PSK_PREFIX}{}",
+        encode_hex(&derive_password_psk(password))
+    )
+}
+
+/// Resolves either a plaintext password or a stored `psk:<64-hex>` string into the 32-byte PSK.
+pub fn resolve_password_psk(raw: &str) -> Result<[u8; 32], ProtoError> {
+    if let Some(hex) = raw.strip_prefix(PASSWORD_PSK_PREFIX) {
+        decode_hex_32(hex)
+    } else {
+        Ok(derive_password_psk(raw))
+    }
+}
+
+fn derive_psk(password: &str) -> [u8; 32] {
+    derive_password_psk(password)
 }
 
 fn derive_directional_keys(
@@ -296,7 +329,8 @@ where
                 return Err(ProtoError::UnauthorizedPeer);
             };
 
-            let psk = derive_psk(expected_password);
+            let psk = resolve_password_psk(expected_password)
+                .map_err(|_| ProtoError::AuthenticationFailed)?;
             let shared = secret_r.diffie_hellman(&PublicKey::from(ephemeral_x25519));
             let material = derive_password_proof_and_keys(
                 shared.as_bytes(),
@@ -699,6 +733,39 @@ mod tests {
         let c2 = TcpStream::connect(addr).await.unwrap();
         let mut enc2 = initiate_handshake_password(c2, "dual-pass").await.unwrap();
         enc2.send_packet(PacketType::Ping, 2, b"via-password")
+            .await
+            .unwrap();
+
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_password_handshake_accepts_encoded_psk_policy() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let encoded = super::encode_password_psk("classroom-pass");
+        assert!(encoded.starts_with(super::PASSWORD_PSK_PREFIX));
+        assert!(!encoded.contains("classroom-pass"));
+        // Re-encoding an already encoded PSK is idempotent.
+        assert_eq!(super::encode_password_psk(&encoded), encoded);
+
+        let policy = HostAuthPolicy::password_only(encoded);
+        let server = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let (mut enc, id) = accept_handshake_with_policy(s, &policy, Duration::ZERO)
+                .await
+                .unwrap();
+            assert_eq!(id, PeerIdentity::Password);
+            let (_, msg) = enc.recv_packet().await.unwrap();
+            assert_eq!(msg, b"psk-ok");
+        });
+
+        let c = TcpStream::connect(addr).await.unwrap();
+        let mut enc = initiate_handshake_password(c, "classroom-pass")
+            .await
+            .unwrap();
+        enc.send_packet(PacketType::Ping, 1, b"psk-ok")
             .await
             .unwrap();
 

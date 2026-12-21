@@ -5,8 +5,9 @@ use std::fs;
 use std::os::fd::{IntoRawFd, RawFd};
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Once};
+use std::time::{Duration, Instant};
 
 use futures_lite::StreamExt;
 use tokio::sync::{mpsc, Notify};
@@ -634,6 +635,8 @@ struct SharedStreamState {
     logical_size: Mutex<(u32, u32)>,
     frame_size: Mutex<(u32, u32)>,
     stream_error: Mutex<Option<String>>,
+    session_closed: AtomicBool,
+    awaiting_idle: AtomicBool,
 }
 
 struct CallbackCtx {
@@ -861,10 +864,46 @@ static STREAM_EVENTS: PwStreamEvents = PwStreamEvents {
 struct PortalSessionGuard {
     conn: Connection,
     session_path: OwnedObjectPath,
+    watcher: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    closed: AtomicBool,
+}
+
+impl PortalSessionGuard {
+    async fn close_now(&self) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Ok(mut guard) = self.watcher.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
+        }
+        let close_fut = async {
+            if let Ok(proxy) = Proxy::new(
+                &self.conn,
+                PORTAL_DEST,
+                self.session_path.as_str(),
+                PORTAL_SESSION_IFACE,
+            )
+            .await
+            {
+                let _: Result<(), _> = proxy.call("Close", &()).await;
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(2), close_fut).await;
+    }
 }
 
 impl Drop for PortalSessionGuard {
     fn drop(&mut self) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if let Ok(mut guard) = self.watcher.lock() {
+            if let Some(handle) = guard.take() {
+                handle.abort();
+            }
+        }
         let conn = self.conn.clone();
         let path = self.session_path.clone();
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -879,8 +918,14 @@ impl Drop for PortalSessionGuard {
     }
 }
 
-/// Wayland desktop capturer backed by `xdg-desktop-portal` ScreenCast + PipeWire (`libpipewire-0.3`).
-pub struct WaylandPipeWireCapturer {
+struct WaylandInputTarget {
+    session: Arc<PortalSessionGuard>,
+    node_id: u32,
+}
+
+type SharedInputTarget = Arc<Mutex<Option<WaylandInputTarget>>>;
+
+struct ActivePipeWireSession {
     pw: Arc<PipeWireLib>,
     thread_loop: *mut PwThreadLoop,
     context: *mut PwContext,
@@ -888,15 +933,41 @@ pub struct WaylandPipeWireCapturer {
     stream: *mut PwStream,
     _listener: Box<SpaHook>,
     _ctx: Box<CallbackCtx>,
-    shared: Arc<SharedStreamState>,
     _session: Arc<PortalSessionGuard>,
 }
 
-// SAFETY: All PipeWire resources are owned exclusively by `WaylandPipeWireCapturer`;
+// SAFETY: All PipeWire resources are owned exclusively by `ActivePipeWireSession`;
 // `Drop` stops the PipeWire thread loop before destroying objects.
-unsafe impl Send for WaylandPipeWireCapturer {}
+unsafe impl Send for ActivePipeWireSession {}
 
-impl WaylandPipeWireCapturer {
+impl Drop for ActivePipeWireSession {
+    fn drop(&mut self) {
+        // SAFETY: Stop the PipeWire thread loop first so no callbacks touch `_ctx` during teardown.
+        unsafe {
+            (self.pw.thread_loop_stop)(self.thread_loop);
+            (self.pw.stream_destroy)(self.stream);
+            (self.pw.core_disconnect)(self.core);
+            (self.pw.context_destroy)(self.context);
+            (self.pw.thread_loop_destroy)(self.thread_loop);
+        }
+    }
+}
+
+/// Wayland desktop capturer backed by `xdg-desktop-portal` ScreenCast + PipeWire (`libpipewire-0.3`).
+///
+/// Survives user clicks on the desktop sharing indicator (`Session::Closed`) without stopping
+/// `yukon-host`, automatically re-establishing PipeWire capture when a viewer is active.
+pub struct WaylandPipeWireCapturer {
+    fps: u32,
+    rt_handle: tokio::runtime::Handle,
+    shared: Arc<SharedStreamState>,
+    input_target: SharedInputTarget,
+    disconnect_viewers: Arc<Notify>,
+    active: Option<ActivePipeWireSession>,
+    last_reconnect: Option<Instant>,
+}
+
+impl ActivePipeWireSession {
     fn start(
         pipewire_fd: RawFd,
         node_id: u32,
@@ -1032,22 +1103,8 @@ impl WaylandPipeWireCapturer {
             stream,
             _listener: listener,
             _ctx: ctx,
-            shared,
             _session: session,
         })
-    }
-}
-
-impl Drop for WaylandPipeWireCapturer {
-    fn drop(&mut self) {
-        // SAFETY: Stop the PipeWire thread loop first so no callbacks touch `_ctx` during teardown.
-        unsafe {
-            (self.pw.thread_loop_stop)(self.thread_loop);
-            (self.pw.stream_destroy)(self.stream);
-            (self.pw.core_disconnect)(self.core);
-            (self.pw.context_destroy)(self.context);
-            (self.pw.thread_loop_destroy)(self.thread_loop);
-        }
     }
 }
 
@@ -1069,7 +1126,86 @@ impl ScreenCapturer for WaylandPipeWireCapturer {
         "wayland"
     }
 
+    fn on_idle(&mut self) {
+        // Release the portal + PipeWire session whenever no viewer is connected so the
+        // compositor's desktop sharing indicator disappears immediately while idle.
+        if let Some(active) = self.active.take() {
+            let session = Arc::clone(&active._session);
+            if let Ok(mut guard) = self.input_target.lock() {
+                *guard = None;
+            }
+            drop(active);
+            self.rt_handle.block_on(session.close_now());
+        } else if let Ok(mut guard) = self.input_target.lock() {
+            *guard = None;
+        }
+        self.shared.session_closed.store(false, Ordering::SeqCst);
+        self.shared.awaiting_idle.store(false, Ordering::SeqCst);
+        self.last_reconnect = None;
+        if let Ok(mut frame) = self.shared.latest_frame.lock() {
+            *frame = None;
+        }
+    }
+
     fn capture_frame(&mut self) -> Result<Option<CapturedFrame>, HostError> {
+        // If the user clicked "Stop sharing" in the GNOME/KDE tray indicator, tear down the
+        // portal session and wait for the disconnected viewer(s) to drop to zero instead of
+        // immediately reopening the portal behind their back.
+        if self.shared.awaiting_idle.load(Ordering::SeqCst) {
+            if let Some(old) = self.active.take() {
+                let session = Arc::clone(&old._session);
+                if let Ok(mut guard) = self.input_target.lock() {
+                    *guard = None;
+                }
+                drop(old);
+                self.rt_handle.block_on(session.close_now());
+            }
+            return Ok(None);
+        }
+
+        let needs_reconnect =
+            self.active.is_none() || self.shared.session_closed.load(Ordering::SeqCst);
+        if needs_reconnect {
+            // Tear down any closed PipeWire session before attempting reconnect.
+            if let Some(old) = self.active.take() {
+                let session = Arc::clone(&old._session);
+                if let Ok(mut guard) = self.input_target.lock() {
+                    *guard = None;
+                }
+                drop(old);
+                self.rt_handle.block_on(session.close_now());
+            } else if let Ok(mut guard) = self.input_target.lock() {
+                *guard = None;
+            }
+
+            // Avoid tight reconnect loops if the user repeatedly cancels the portal prompt.
+            if self
+                .last_reconnect
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+            {
+                return Ok(None);
+            }
+            self.last_reconnect = Some(Instant::now());
+
+            match self.rt_handle.block_on(open_wayland_pipewire_session(
+                self.fps,
+                Arc::clone(&self.shared),
+                Arc::clone(&self.input_target),
+                Arc::clone(&self.disconnect_viewers),
+            )) {
+                Ok((session, _has_input)) => {
+                    self.active = Some(session);
+                }
+                Err(err) => {
+                    if err.to_string().contains("cancelled") {
+                        self.shared.awaiting_idle.store(true, Ordering::SeqCst);
+                        self.disconnect_viewers.notify_waiters();
+                    }
+                    return Err(err);
+                }
+            }
+        }
+
         if let Ok(err) = self.shared.stream_error.lock() {
             if let Some(msg) = err.as_ref() {
                 return Err(HostError::Capture(msg.clone()));
@@ -1094,33 +1230,35 @@ enum PortalInputEvent {
 /// Wayland input injector using `org.freedesktop.portal.RemoteDesktop`.
 pub struct WaylandPortalInputInjector {
     tx: mpsc::UnboundedSender<PortalInputEvent>,
-    _session: Arc<PortalSessionGuard>,
 }
 
 impl WaylandPortalInputInjector {
-    fn spawn(
-        session: Arc<PortalSessionGuard>,
-        node_id: u32,
-        logical_size: Arc<SharedStreamState>,
-    ) -> Self {
+    fn spawn(target: SharedInputTarget, logical_size: Arc<SharedStreamState>) -> Self {
         let (tx, mut rx) = mpsc::unbounded_channel::<PortalInputEvent>();
-        let worker_session = Arc::clone(&session);
 
         tokio::spawn(async move {
-            let Ok(proxy) = Proxy::new(
-                &worker_session.conn,
-                PORTAL_DEST,
-                PORTAL_PATH,
-                PORTAL_REMOTEDESKTOP_IFACE,
-            )
-            .await
-            else {
-                return;
-            };
             let empty_opts: HashMap<&str, Value<'_>> = HashMap::new();
-            let sess_ref: ObjectPath<'_> = worker_session.session_path.as_ref();
 
             while let Some(mut ev) = rx.recv().await {
+                let current = target
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.as_ref().map(|t| (Arc::clone(&t.session), t.node_id)));
+                let Some((session, node_id)) = current else {
+                    continue;
+                };
+                let Ok(proxy) = Proxy::new(
+                    &session.conn,
+                    PORTAL_DEST,
+                    PORTAL_PATH,
+                    PORTAL_REMOTEDESKTOP_IFACE,
+                )
+                .await
+                else {
+                    continue;
+                };
+                let sess_ref: ObjectPath<'_> = session.session_path.as_ref();
+
                 // Coalesce back-to-back pointer moves so D-Bus calls never build latency.
                 if matches!(ev, PortalInputEvent::MouseMove { .. }) {
                     while let Ok(next) = rx.try_recv() {
@@ -1146,10 +1284,7 @@ impl WaylandPortalInputInjector {
             }
         });
 
-        Self {
-            tx,
-            _session: session,
-        }
+        Self { tx }
     }
 }
 
@@ -1511,33 +1646,20 @@ async fn open_portal_session_once(
     ))
 }
 
-/// Initializes a unified Wayland `xdg-desktop-portal` RemoteDesktop + ScreenCast session.
-///
-/// When `reselect` is `true`, any previously saved restore token is cleared so the desktop
-/// portal displays the monitor / keyboard+mouse selection dialog again.
-/// When the user stops sharing from the desktop indicator (`Session::Closed`), `shutdown_notify`
-/// is triggered in interactive mode (`managed == false`) so `yukon-host` exits cleanly.
-pub async fn create_wayland_backends(
+async fn open_wayland_pipewire_session(
     fps: u32,
-    reselect: bool,
-    managed: bool,
-    shutdown_notify: Arc<Notify>,
-) -> Result<(Box<dyn ScreenCapturer>, Option<Box<dyn InputInjector>>), HostError> {
+    shared: Arc<SharedStreamState>,
+    input_target: SharedInputTarget,
+    disconnect_viewers: Arc<Notify>,
+) -> Result<(ActivePipeWireSession, bool), HostError> {
     let conn = Connection::session()
         .await
         .map_err(|e| HostError::Capture(format!("failed to connect to D-Bus session bus: {e}")))?;
 
-    if reselect {
-        clear_restore_token();
-    }
     let saved_token = load_restore_token();
     if saved_token.is_none() {
         println!(
             "yukon-host: Wayland session detected; approve the desktop sharing prompt to select monitor and input permissions..."
-        );
-    } else {
-        println!(
-            "yukon-host: reusing saved Wayland sharing permission (pass --reselect to choose a different monitor or keyboard/mouse permissions)"
         );
     }
 
@@ -1557,36 +1679,48 @@ pub async fn create_wayland_backends(
         Err(err) => Err(err),
     };
 
-    let (session_path, node_id, logical_size, has_remote_input, new_token, used_remote_desktop) =
-        match session_result {
-            Ok((path, node, size, input, tok)) => (path, node, size, input, tok, true),
-            Err(rd_err) => {
-                // If user explicitly cancelled, do not pop up a second ScreenCast dialog.
-                if rd_err.to_string().contains("cancelled") {
-                    return Err(rd_err);
-                }
-                eprintln!(
-                    "yukon-host: Wayland RemoteDesktop portal unavailable ({rd_err}); falling back to ScreenCast-only"
-                );
-                let (path, node, size, input, tok) = open_portal_session_once(&conn, false, None)
-                    .await
-                    .map_err(|sc_err| {
-                        HostError::Capture(format!(
-                            "Wayland portal initialization failed (RemoteDesktop: {rd_err}; ScreenCast: {sc_err})"
-                        ))
-                    })?;
-                (path, node, size, input, tok, false)
+    let (session_path, node_id, logical_size, has_remote_input, new_token) = match session_result {
+        Ok((path, node, size, input, tok)) => (path, node, size, input, tok),
+        Err(rd_err) => {
+            // If user explicitly cancelled, do not pop up a second ScreenCast dialog.
+            if rd_err.to_string().contains("cancelled") {
+                return Err(rd_err);
             }
-        };
+            eprintln!(
+                "yukon-host: Wayland RemoteDesktop portal unavailable ({rd_err}); falling back to ScreenCast-only"
+            );
+            let (path, node, size, input, tok) = open_portal_session_once(&conn, false, None)
+                .await
+                .map_err(|sc_err| {
+                    HostError::Capture(format!(
+                        "Wayland portal initialization failed (RemoteDesktop: {rd_err}; ScreenCast: {sc_err})"
+                    ))
+                })?;
+            (path, node, size, input, tok)
+        }
+    };
 
     if let Some(tok) = new_token {
         save_restore_token(&tok);
     }
 
-    // Watch for `Session::Closed` (e.g. clicking "Stop sharing" in the GNOME/KDE top/bottom bar).
-    {
+    if let Ok(mut ls) = shared.logical_size.lock() {
+        *ls = logical_size;
+    }
+    if let Ok(mut err) = shared.stream_error.lock() {
+        *err = None;
+    }
+    shared.session_closed.store(false, Ordering::SeqCst);
+
+    // Watch for `Session::Closed` (e.g. clicking the desktop sharing indicator).
+    // Disconnect all currently active viewers so the viewer session actually ends and the portal
+    // stays closed, while keeping `yukon-host` online and ready for future connections.
+    let watcher_handle = {
         let watch_conn = conn.clone();
         let watch_path = session_path.clone();
+        let watch_shared = Arc::clone(&shared);
+        let watch_target = Arc::clone(&input_target);
+        let watch_disconnect = Arc::clone(&disconnect_viewers);
         tokio::spawn(async move {
             if let Ok(sess_proxy) = Proxy::new(
                 &watch_conn,
@@ -1598,21 +1732,20 @@ pub async fn create_wayland_backends(
             {
                 if let Ok(mut closed_stream) = sess_proxy.receive_signal("Closed").await {
                     if closed_stream.next().await.is_some() {
-                        if managed {
-                            eprintln!(
-                                "yukon-host: Wayland sharing session was closed from desktop indicator (managed mode keeps host running)"
-                            );
-                        } else {
-                            eprintln!(
-                                "yukon-host: Wayland sharing session closed from desktop indicator; shutting down"
-                            );
-                            shutdown_notify.notify_waiters();
+                        watch_shared.session_closed.store(true, Ordering::SeqCst);
+                        watch_shared.awaiting_idle.store(true, Ordering::SeqCst);
+                        if let Ok(mut guard) = watch_target.lock() {
+                            *guard = None;
                         }
+                        watch_disconnect.notify_waiters();
+                        println!(
+                            "yukon-host: Wayland sharing stopped from desktop indicator; disconnecting active viewers (host stays online)"
+                        );
                     }
                 }
             }
-        });
-    }
+        })
+    };
 
     let sc_proxy = Proxy::new(&conn, PORTAL_DEST, PORTAL_PATH, PORTAL_SCREENCAST_IFACE)
         .await
@@ -1625,16 +1758,14 @@ pub async fn create_wayland_backends(
         .map_err(|e| HostError::Capture(format!("OpenPipeWireRemote failed: {e}")))?;
 
     let raw_fd: RawFd = std::os::fd::OwnedFd::from(owned_fd).into_raw_fd();
-
-    let session_guard = Arc::new(PortalSessionGuard { conn, session_path });
-    let shared = Arc::new(SharedStreamState {
-        latest_frame: Mutex::new(None),
-        logical_size: Mutex::new(logical_size),
-        frame_size: Mutex::new((0, 0)),
-        stream_error: Mutex::new(None),
+    let session_guard = Arc::new(PortalSessionGuard {
+        conn,
+        session_path,
+        watcher: Mutex::new(Some(watcher_handle)),
+        closed: AtomicBool::new(false),
     });
 
-    let capturer = WaylandPipeWireCapturer::start(
+    let active = ActivePipeWireSession::start(
         raw_fd,
         node_id,
         fps,
@@ -1642,25 +1773,53 @@ pub async fn create_wayland_backends(
         Arc::clone(&session_guard),
     )?;
 
-    let injector: Option<Box<dyn InputInjector>> = if has_remote_input {
-        println!("yukon-host: Wayland PipeWire capture active (node={node_id}, input=portal)");
-        Some(Box::new(WaylandPortalInputInjector::spawn(
-            session_guard,
-            node_id,
-            shared,
-        )))
-    } else {
-        if used_remote_desktop {
-            println!(
-                "yukon-host: Wayland PipeWire capture active (node={node_id}, input=fallback; enable Remote Interactions with --reselect for full Wayland keyboard/mouse)"
-            );
-        } else {
-            println!(
-                "yukon-host: Wayland PipeWire capture active (node={node_id}, input=fallback)"
-            );
+    if has_remote_input {
+        if let Ok(mut guard) = input_target.lock() {
+            *guard = Some(WaylandInputTarget {
+                session: session_guard,
+                node_id,
+            });
         }
-        None
+    }
+
+    Ok((active, has_remote_input))
+}
+
+/// Initializes on-demand Wayland capture (PipeWire) and input injection (`RemoteDesktop` portal).
+///
+/// The `xdg-desktop-portal` session is intentionally NOT opened at startup so the compositor's
+/// desktop sharing indicator never appears while no viewer is connected. Capture starts when the
+/// first viewer connects and closes synchronously as soon as the last viewer disconnects.
+pub async fn create_wayland_backends(
+    fps: u32,
+    disconnect_viewers: Arc<Notify>,
+) -> Result<(Box<dyn ScreenCapturer>, Option<Box<dyn InputInjector>>), HostError> {
+    // Verify libpipewire is loadable up front without touching the portal or showing any UI.
+    let _ = PipeWireLib::load()?;
+
+    let shared = Arc::new(SharedStreamState {
+        latest_frame: Mutex::new(None),
+        logical_size: Mutex::new((0, 0)),
+        frame_size: Mutex::new((0, 0)),
+        stream_error: Mutex::new(None),
+        session_closed: AtomicBool::new(false),
+        awaiting_idle: AtomicBool::new(false),
+    });
+    let input_target: SharedInputTarget = Arc::new(Mutex::new(None));
+
+    let capturer = WaylandPipeWireCapturer {
+        fps,
+        rt_handle: tokio::runtime::Handle::current(),
+        shared: Arc::clone(&shared),
+        input_target: Arc::clone(&input_target),
+        disconnect_viewers,
+        active: None,
+        last_reconnect: None,
     };
+
+    let injector: Option<Box<dyn InputInjector>> = Some(Box::new(
+        WaylandPortalInputInjector::spawn(input_target, shared),
+    ));
 
     Ok((Box::new(capturer), injector))
 }

@@ -13,7 +13,7 @@ Suíte nativa e ultraleve de acesso remoto em Rust com streaming direto IP-para-
 - Captura nativa de desktop em Linux Wayland (xdg-desktop-portal + PipeWire), Linux DRM/KMS sem pop-up (linear + DMA-BUF GPU-tiled via `dlopen`), Linux X11 (MIT-SHM + RandR) e Windows DXGI com seleção multi-monitor entre sistemas
 - Captura de tela e codificação H.264 sob demanda que permanecem ociosas com zero uso de CPU quando não há viewers conectados
 - Modo serviço gerenciado protegido por administrador (`systemd` no Linux e Windows Service via Win32 SCM) com bloqueio de entrada `--view-only` e hash SHA-256 com salt para senha admin (`--hash-password`)
-- Painel Web de Controle local embutido em Rust puro (`127.0.0.1`) para troca de monitor ao vivo, alternância entre somente visualização e controle remoto, rotação de senha do viewer e desligamento autenticado
+- Painel Web de Controle embutido em Rust puro (`0.0.0.0:4096` por padrão) para troca de monitor ao vivo, alternância entre somente visualização e controle remoto, rotação de senha do viewer e desligamento autenticado
 - Viewer nativo com `winit` e `softbuffer`, preservação de proporção com letterbox, entrada normalizada e interceptação local de atalhos
 - Binários nativos otimizados e stripados com OpenH264 estático e zero dependências de OpenSSL, FFmpeg, Electron ou WebView
 
@@ -69,20 +69,19 @@ make build-windows
 
 #### Início Rápido com Senha no Host (Sem Arquivos de Chave)
 
-1. Inicie o agente host na máquina de destino — sem flags de autenticação ele gera automaticamente uma senha temporária de sessão (`xxxx-xxxx`), ou você pode definir uma senha fixa via `--password`, `--password-file` ou `YUKON_PASSWORD`:
+1. Salve as opções no `host.conf` (`~/.config/yukon/host.conf`, ou `/etc/yukon/host.conf` como `root`) e inicie o agente host com `--listen` (padrão `0.0.0.0:4095`, Painel Web `0.0.0.0:4096`). Chamar `yukon-host` sem argumentos mostra o `--help`; flags de configuração sem `--listen` gravam no `host.conf` e saem; com `--listen`, gravam e executam:
 
 ```bash
-yukon-host --listen 0.0.0.0:21118 --fps 30 --bitrate 2000000
-# Ou com uma senha fixa:
-yukon-host --listen 0.0.0.0:21118 --password "minha-senha-lan"
+yukon-host --password "minha-senha-lan" # grava psk:<64-hex> no host.conf e sai
+yukon-host --listen                     # inicia o host carregando o host.conf (padrão 0.0.0.0:4095)
 ```
 
-Em desktops Wayland interativos (ex.: GNOME/KDE), o `yukon-host` negocia automaticamente `xdg-desktop-portal` + PipeWire e armazena o `restore_token` em `~/.config/yukon/wayland-portal.token`. Passe `--reselect` para reabrir o diálogo de escolha de tela/entrada.
+Em desktops Wayland interativos (ex.: GNOME/KDE), o `yukon-host` abre `xdg-desktop-portal` + PipeWire estritamente sob demanda quando um viewer conecta e fecha a sessão do portal assim que o viewer desconecta — sem exibir indicador de compartilhamento no tray enquanto ocioso, e clicar no indicador para parar o compartilhamento desconecta o viewer ativo mantendo o `yukon-host` online para futuras conexões.
 
 2. Conecte diretamente a partir do viewer (solicita a senha no terminal sem exibir os caracteres, ou aceita `--password` / `YUKON_PASSWORD`):
 
 ```bash
-yukon-viewer --ip 192.168.1.50:21118
+yukon-viewer --ip 192.168.1.50:4095
 ```
 
 #### Acesso Sem Senha com Chaves OpenSSH (`~/.ssh`)
@@ -103,7 +102,7 @@ yukon-viewer --ip 192.168.1.50:21118 -i ~/.ssh/id_ed25519
 
 ### Modo Gerenciado / Sala de Aula e Painel de Controle Local
 
-Para máquinas sem supervisão, laboratórios e salas de aula onde usuários comuns não devem encerrar o `yukon-host` nem fechar diálogos de compartilhamento do Wayland, execute o `yukon-host` como serviço do sistema com `--managed` e o Painel de Controle local embutido (`--control-listen 127.0.0.1:4051`).
+Para máquinas sem supervisão, laboratórios e salas de aula onde usuários comuns não devem encerrar o `yukon-host` nem fechar diálogos de compartilhamento do Wayland, execute o `yukon-host` como serviço do sistema com `--managed` e o Painel de Controle embutido (`0.0.0.0:4096` por padrão, ou `--control-listen 127.0.0.1:4096` / `off`).
 
 #### 1. Gerar o Hash com Salt da Senha de Administrador
 
@@ -140,7 +139,7 @@ Restart-Service YukonHost
 
 #### 4. Usar o Painel Web de Controle Local Embutido
 
-Abra `http://127.0.0.1:4051` em qualquer navegador local (funciona 100% offline, sem recursos externos):
+Abra `http://<ip-do-host>:4096` (ou `http://127.0.0.1:4096`) em qualquer navegador (funciona 100% offline, sem recursos externos):
 
 - Acompanhe o status ao vivo (endereço de escuta, viewers ativos, backend de captura, resolução atual e modo).
 - Desbloqueie os controles administrativos com a senha de administrador (emite cookie de sessão `HttpOnly; SameSite=Strict`; tentativas incorretas sofrem atraso de 500 ms).
@@ -150,8 +149,8 @@ Abra `http://127.0.0.1:4051` em qualquer navegador local (funciona 100% offline,
 Automação por CLI/script também é suportada pelo cabeçalho `X-Yukon-Admin-Password`:
 
 ```bash
-curl -s http://127.0.0.1:4051/api/status
-curl -s -X POST http://127.0.0.1:4051/api/config \
+curl -s http://127.0.0.1:4096/api/status
+curl -s -X POST http://127.0.0.1:4096/api/config \
   -H "X-Yukon-Admin-Password: sua-senha-admin" \
   -H "Content-Type: application/json" \
   -d '{"selected_monitor":"1","allow_input":false}'
@@ -196,13 +195,13 @@ Estes atalhos são interceptados localmente pelo `yukon-viewer` e nunca são enc
 
 ### Arquivo de Configuração (`--config <caminho>`)
 
-O `yukon-host` aceita um arquivo de configuração no formato `chave = valor` (flags de CLI sempre sobrescrevem o arquivo). Consulte `packaging/linux/host.conf.example` e `packaging/windows/host.conf.example`:
+O `yukon-host` carrega automaticamente `~/.config/yukon/host.conf` (ou `/etc/yukon/host.conf` como `root`, ou `%ProgramData%\Yukon\host.conf` no Windows) se existir, ou um `--config <caminho>` explícito. Flags de configuração (`--password`, `--view-only`, `--fps`, `--bitrate`, etc.) são gravadas no `host.conf`: sem `--listen` apenas gravam e saem; com `--listen [ip:port]` gravam e executam o host. Consulte `packaging/linux/host.conf.example` e `packaging/windows/host.conf.example`:
 
 ```ini
-listen = 0.0.0.0:4050
-password = senha-viewer-laboratorio
+listen = 0.0.0.0:4095
+password = psk:<64-hex>
 admin_password = sha256:<salt>:<digest>
-control_listen = 127.0.0.1:4051
+control_listen = 0.0.0.0:4096
 managed = true
 view_only = true
 capture = auto
@@ -213,9 +212,9 @@ bitrate = 2000000
 
 ### Autenticação e Opções de Captura
 
-- **Senha no Host** — configurada via `--password <segredo>`, `--password-file <caminho>` ou variável `YUKON_PASSWORD`. Quando nenhuma flag de autenticação é informada no modo interativo, uma senha efêmera `xxxx-xxxx` é gerada automaticamente na inicialização (desative com `--no-random-password`; `--managed` exige autenticação explícita). A senha nunca trafega em texto puro pela rede e tentativas inválidas sofrem atraso de 500 ms no host.
+- **Senha no Host** — configurada via `--password <segredo>` (gravada automaticamente criptografada como `psk:<64-hex>` no `host.conf`), `password = psk:<64-hex>` no `host.conf` ou variável `YUKON_PASSWORD`. Quando nenhuma senha ou chave é informada no modo interativo, uma senha efêmera `xxxx-xxxx` é gerada automaticamente na inicialização (`--managed` exige autenticação explícita). A senha nunca trafega em texto puro pela rede e tentativas inválidas sofrem atraso de 500 ms no host.
 - **Chaves OpenSSH Ed25519 (`~/.ssh`)** — passe `--ssh-auth` (usa `~/.ssh/authorized_keys`) ou `--authorized-keys <arquivo>` no `yukon-host`. Linhas padrão `ssh-ed25519` (entradas não-Ed25519 como `ssh-rsa` são ignoradas sem erro) e chaves legadas em hex de 64 caracteres são suportadas com recarregamento automático a cada conexão. No `yukon-viewer`, `~/.ssh/id_ed25519` é detectada automaticamente (ou passe `-i <caminho>`), incluindo chaves protegidas por passphrase.
-- **Senha de Administrador** — configurada via `--admin-password`, `--admin-password-file` ou `YUKON_ADMIN_PASSWORD` (texto plano ou hash com salt `sha256:<salt>:<digest>` gerado por `--hash-password`). Protege os endpoints mutáveis do Painel de Controle (`POST /api/config`, `POST /api/shutdown`) com verificação em tempo constante e atraso de 500 ms em falhas.
+- **Senha de Administrador** — configurada via `--admin-password` (gravada automaticamente como hash `sha256:<salt>:<digest>` no `host.conf`), `admin_password` no `host.conf` ou `YUKON_ADMIN_PASSWORD`. Protege os endpoints mutáveis do Painel de Controle (`POST /api/config`, `POST /api/shutdown`) com verificação em tempo constante e atraso de 500 ms em falhas.
 - **Seleção de Captura e Monitor** — `--capture auto|drm|wayland|x11` e `--monitor <índice|all>` escolhem o backend de captura e o monitor alvo; `--view-only` inicia com mouse e teclado remotos bloqueados mantendo o vídeo ativo.
 - **Allowlist de Hosts no Rendezvous** — `yukon-server --auth-hosts <arquivo>` aceita chaves públicas `ssh-ed25519` e hex de 64 caracteres; o `yukon-host` só gera `host.key`/`host.pub` (permissão `0600` no Unix) quando `--server` ou `--key-dir` é utilizado.
 

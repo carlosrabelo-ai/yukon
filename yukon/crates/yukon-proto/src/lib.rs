@@ -14,9 +14,10 @@ pub use error::ProtoError;
 pub use frame::{FrameHeader, HEADER_LEN, MAX_PAYLOAD_LEN, PROTOCOL_MAGIC};
 pub use handshake::{
     accept_handshake, accept_handshake_with_policy, complete_initiator_handshake,
-    complete_initiator_password_handshake, initiate_handshake, initiate_handshake_password,
-    read_auth_challenge, AuthorizedKeysSource, HostAuthPolicy, PeerIdentity,
-    DEFAULT_AUTH_FAILURE_DELAY,
+    complete_initiator_password_handshake, derive_password_psk, encode_password_psk,
+    initiate_handshake, initiate_handshake_password, read_auth_challenge, resolve_password_psk,
+    AuthorizedKeysSource, HostAuthPolicy, PeerIdentity, DEFAULT_AUTH_FAILURE_DELAY,
+    PASSWORD_PSK_PREFIX,
 };
 pub use keys::{
     decode_hex_32, default_ssh_dir, encode_hex, generate_session_password, load_authorized_keys,
