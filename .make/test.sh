@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-MANIFEST="$ROOT_DIR/yukon/Cargo.toml"
+ROOT_DIR="$(cd "$(dirname "$0")/../yukon" && pwd)"
+CARGO="${CARGO:-cargo}"
 
-cargo test --manifest-path "$MANIFEST" --workspace
+"$CARGO" test --manifest-path "$ROOT_DIR/Cargo.toml" --workspace "$@"

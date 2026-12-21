@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT_DIR/yukon/target}"
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TARGET_DIR="${TARGET_DIR:-${CARGO_TARGET_DIR:-$REPO_ROOT/target}}"
 BIN_DIR="$TARGET_DIR/release"
 
 RDV_BIN="$BIN_DIR/yukon-server"
@@ -12,7 +12,7 @@ VIEWER_BIN="$BIN_DIR/yukon-viewer"
 for bin in "$RDV_BIN" "$HOST_BIN" "$VIEWER_BIN"; do
     if [[ ! -x "$bin" ]]; then
         echo "ERROR: Release binary not found or not executable: $bin" >&2
-        echo "Run 'make release' first." >&2
+        echo "Run 'make build' first." >&2
         exit 1
     fi
 done

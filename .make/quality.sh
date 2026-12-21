@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-MANIFEST="$ROOT_DIR/yukon/Cargo.toml"
-LOCKFILE="$ROOT_DIR/yukon/Cargo.lock"
-CRATES_DIR="$ROOT_DIR/yukon/crates"
+ROOT_DIR="$(cd "$(dirname "$0")/../yukon" && pwd)"
+CARGO="${CARGO:-cargo}"
+MANIFEST="$ROOT_DIR/Cargo.toml"
+LOCKFILE="$ROOT_DIR/Cargo.lock"
+CRATES_DIR="$ROOT_DIR/crates"
 
 echo "==> Checking formatting..."
-cargo fmt --manifest-path "$MANIFEST" --all -- --check
+"$CARGO" fmt --manifest-path "$MANIFEST" --all -- --check
 
 echo "==> Running clippy..."
-cargo clippy --manifest-path "$MANIFEST" --workspace --all-targets -- -D warnings
+"$CARGO" clippy --manifest-path "$MANIFEST" --workspace --all-targets -- -D warnings
 
 echo "==> Running workspace tests..."
-cargo test --manifest-path "$MANIFEST" --workspace
+"$CARGO" test --manifest-path "$MANIFEST" --workspace
 
 echo "==> Auditing Cargo.lock for forbidden dependencies..."
 if [[ -f "$LOCKFILE" ]]; then

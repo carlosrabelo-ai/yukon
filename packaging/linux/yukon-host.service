@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=root
-ExecStart=/usr/local/bin/yukon-host --config /etc/yukon/host.conf --listen
+ExecStart=/usr/bin/yukon-host --config /etc/yukon/host.conf --listen
 Restart=always
 RestartSec=3
 StandardOutput=journal

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-MANIFEST="$ROOT_DIR/yukon/Cargo.toml"
+ROOT_DIR="$(cd "$(dirname "$0")/../yukon" && pwd)"
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CARGO="${CARGO:-cargo}"
 
-cargo clean --manifest-path "$MANIFEST"
+"$CARGO" clean --manifest-path "$ROOT_DIR/Cargo.toml"
+rm -rf "$REPO_ROOT/dist"

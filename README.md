@@ -20,48 +20,40 @@ Ultra-lightweight native Rust remote desktop suite with direct IP-to-IP streamin
 ## Prerequisites
 
 - **Rust toolchain (1.85+)** — required to build from source (`rustup`, `cargo`, `rustfmt`, `clippy`)
-- **musl-tools** *(optional)* — required for `x86_64-unknown-linux-musl` cross-compilation (`sudo apt install musl-tools`)
-- **mingw-w64** *(optional)* — required for `x86_64-pc-windows-gnu` cross-compilation (`sudo apt install mingw-w64`)
+- **mingw-w64** *(optional)* — required for `x86_64-pc-windows-gnu` Windows cross-compilation (`sudo apt install mingw-w64`)
 
 ## Installation
 
 ### Build from Source
 
 ```bash
-cargo build --manifest-path yukon/Cargo.toml --release --workspace
+make build-linux     # or: make build
 ```
 
-Or using the root `Makefile`:
+This builds three stripped Linux release binaries into `target/release/`:
+
+- `target/release/yukon-server`
+- `target/release/yukon-host`
+- `target/release/yukon-viewer`
+
+Install to `~/.local/bin` (default), or set `PREFIX` for a custom prefix. System-wide installation (`/usr/bin`) is via individual `.deb` packages (`yukon-server`, `yukon-host`, `yukon-viewer`):
 
 ```bash
-make release
+make install
+make uninstall
+make package-linux   # or: make package
+sudo dpkg -i dist/linux/yukon-host_*_*.deb      # or yukon-viewer / yukon-server
 ```
 
-This produces three stripped release binaries under `yukon/target/release/`:
-
-- `yukon-server`
-- `yukon-host`
-- `yukon-viewer`
-
-### Cross-Compilation
-
-Static Linux (`musl`):
-
-```bash
-rustup target add x86_64-unknown-linux-musl
-cargo build --manifest-path yukon/Cargo.toml --release --target x86_64-unknown-linux-musl --workspace
-# Or via helper target (pass e.g. "-p yukon-server" to .make/cross.sh musl if static X11 libs are absent):
-make build-musl
-```
-
-Windows (`MinGW-w64`):
+### Windows Cross-Compilation
 
 ```bash
 rustup target add x86_64-pc-windows-gnu
-cargo build --manifest-path yukon/Cargo.toml --release --target x86_64-pc-windows-gnu --workspace
-# Or via helper target:
 make build-windows
+make package-windows
 ```
+
+This builds `target/x86_64-pc-windows-gnu/release/{yukon-server,yukon-host,yukon-viewer}.exe` and packages three Windows `.zip` archives into `dist/windows/` (`yukon-host` includes `install-service.ps1` and `host.conf.example`).
 
 ## Usage
 
@@ -117,7 +109,8 @@ yukon-host --hash-password
 When running as `root`, `--capture auto` automatically selects the zero-prompt Linux DRM/KMS capturer (`/dev/dri/card*`) and `/dev/uinput` input injection — working under both Wayland and X11 with no sharing popup or indicator:
 
 ```bash
-sudo install -m 0755 yukon/target/release/yukon-host /usr/local/bin/yukon-host
+make build && make package
+sudo dpkg -i dist/linux/yukon-host_*_*.deb
 sudo install -d -m 0700 /etc/yukon
 sudo install -m 0600 packaging/linux/host.conf.example /etc/yukon/host.conf
 # Edit /etc/yukon/host.conf with your viewer password and hashed admin_password
@@ -222,12 +215,16 @@ bitrate = 2000000
 
 ```text
 yukon/
+├── Cargo.toml            # Workspace manifest
+├── Makefile              # Component Makefile delegating to ../.make/*.sh
 ├── crates/yukon-proto/   # Shared binary framing, payloads, and pure-Rust E2E crypto
 ├── crates/yukon-server/  # Stateless DashMap registry and zero-copy TCP relay binary
 ├── crates/yukon-host/    # DRM/Wayland/X11/DXGI capture, encoder, input, Control Panel, and SCM service
 └── crates/yukon-viewer/  # Native winit + softbuffer UI, OpenH264 decoder, and Smart Connect
+.cargo/config.toml        # Directs Cargo build output to root target/
+target/                   # Build output (target/release/, git-ignored)
 packaging/                # Linux systemd unit, Windows Service PowerShell installer, and host.conf examples
-.make/                    # Build, test, quality, cross-compilation, and smoke scripts
+.make/                    # Build, test, quality, install, deb packaging, cross-compilation, and smoke scripts
 docs/                     # Technical guides (docs/protocol.md, docs/architecture.md)
 Makefile                  # Top-level task orchestrator
 ```
@@ -237,14 +234,20 @@ See [Protocol & Cryptography](docs/protocol.md) and [System Architecture](docs/a
 ## Development
 
 ```bash
-make build           # Build workspace (debug)
-make release         # Build stripped, size-optimized release binaries
+make setup           # Fetch crate dependencies
+make build-linux     # Release-build Linux binaries into target/release/ (alias: make build)
+make build-windows   # Cross-compile Windows binaries into target/x86_64-pc-windows-gnu/release/
+make check           # Type-check workspace with cargo check
 make test            # Run workspace unit and integration tests
+make fmt             # Format workspace sources with rustfmt
+make lint            # Run clippy with -D warnings
 make quality         # Run rustfmt, clippy (-D warnings), tests, and dependency audits
-make smoke           # Run end-to-end smoke check against release binaries
-make build-musl      # Cross-compile release binaries for x86_64-unknown-linux-musl
-make build-windows   # Cross-compile release binaries for x86_64-pc-windows-gnu
-make clean           # Remove build artifacts
+make install         # Install Linux binaries to ~/.local/bin (requires prior make build-linux)
+make uninstall       # Remove Linux binaries from ~/.local/bin
+make package-linux   # Build Linux .deb packages into dist/linux/ (alias: make package)
+make package-windows # Build Windows .zip packages into dist/windows/
+make smoke           # Run end-to-end smoke check against Linux release binaries
+make clean           # Remove target/ and dist/
 ```
 
 ## License
