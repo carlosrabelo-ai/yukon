@@ -11,7 +11,7 @@ hkdf = "0.12"
 rand = "0.8"
 sha2 = "0.10"
 ssh-key = { version = "0.6", default-features = false, features = ["ed25519", "encryption", "rand_core", "std"] }
-tokio = { version = "1", features = ["io-util", "net"] }
+tokio = { version = "1", features = ["io-util", "net", "time"] }
 x25519-dalek = "2"
 
 [dev-dependencies]

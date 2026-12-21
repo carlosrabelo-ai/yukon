@@ -85,21 +85,41 @@ fn push_string_vec(out: &mut Vec<u8>, values: &[String]) -> Result<(), ProtoErro
     Ok(())
 }
 
-/// Payload for `PacketType::AuthChallenge` (0x01): 64 bytes fixed.
+/// Authentication method bitflag: OpenSSH / Ed25519 public-key signature.
+pub const AUTH_METHOD_ED25519: u8 = 0x01;
+/// Authentication method bitflag: shared host password over X25519 + HKDF-SHA256.
+pub const AUTH_METHOD_PASSWORD: u8 = 0x02;
+
+const AUTH_METHODS_KNOWN: u8 = AUTH_METHOD_ED25519 | AUTH_METHOD_PASSWORD;
+
+/// Payload for `PacketType::AuthChallenge` (0x01): 65 bytes (or legacy 64 bytes).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthChallenge {
     pub nonce: [u8; 32],
     pub ephemeral_x25519: [u8; 32],
+    pub auth_methods: u8,
 }
 
 impl AuthChallenge {
-    pub const WIRE_LEN: usize = 64;
+    pub const LEGACY_WIRE_LEN: usize = 64;
+    pub const WIRE_LEN: usize = 65;
+
+    #[must_use]
+    pub const fn supports_ed25519(&self) -> bool {
+        (self.auth_methods & AUTH_METHOD_ED25519) != 0
+    }
+
+    #[must_use]
+    pub const fn supports_password(&self) -> bool {
+        (self.auth_methods & AUTH_METHOD_PASSWORD) != 0
+    }
 
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(Self::WIRE_LEN);
         out.extend_from_slice(&self.nonce);
         out.extend_from_slice(&self.ephemeral_x25519);
+        out.push(self.auth_methods);
         out
     }
 
@@ -107,45 +127,109 @@ impl AuthChallenge {
         let mut reader = Reader::new(bytes);
         let nonce = reader.take_array::<32>()?;
         let ephemeral_x25519 = reader.take_array::<32>()?;
+        let auth_methods = if bytes.len() == Self::LEGACY_WIRE_LEN {
+            AUTH_METHOD_ED25519
+        } else {
+            let flags = reader.take_u8()?;
+            if flags == 0 || (flags & !AUTH_METHODS_KNOWN) != 0 {
+                return Err(ProtoError::InvalidPayload("invalid auth_methods flags"));
+            }
+            flags
+        };
         reader.finish()?;
         Ok(Self {
             nonce,
             ephemeral_x25519,
+            auth_methods,
         })
     }
 }
 
-/// Payload for `PacketType::AuthResponse` (0x02): 128 bytes fixed.
+/// Payload for `PacketType::AuthResponse` (0x02): tagged Ed25519 (129B / legacy 128B) or Password (65B).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuthResponse {
-    pub ed25519_pub: [u8; 32],
-    pub ephemeral_x25519: [u8; 32],
-    pub signature: [u8; 64],
+pub enum AuthResponse {
+    Ed25519 {
+        ed25519_pub: [u8; 32],
+        ephemeral_x25519: [u8; 32],
+        signature: [u8; 64],
+    },
+    Password {
+        ephemeral_x25519: [u8; 32],
+        proof: [u8; 32],
+    },
 }
 
 impl AuthResponse {
-    pub const WIRE_LEN: usize = 128;
+    pub const LEGACY_ED25519_WIRE_LEN: usize = 128;
+    pub const ED25519_WIRE_LEN: usize = 129;
+    pub const PASSWORD_WIRE_LEN: usize = 65;
 
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(Self::WIRE_LEN);
-        out.extend_from_slice(&self.ed25519_pub);
-        out.extend_from_slice(&self.ephemeral_x25519);
-        out.extend_from_slice(&self.signature);
-        out
+        match self {
+            Self::Ed25519 {
+                ed25519_pub,
+                ephemeral_x25519,
+                signature,
+            } => {
+                let mut out = Vec::with_capacity(Self::ED25519_WIRE_LEN);
+                out.push(AUTH_METHOD_ED25519);
+                out.extend_from_slice(ed25519_pub);
+                out.extend_from_slice(ephemeral_x25519);
+                out.extend_from_slice(signature);
+                out
+            }
+            Self::Password {
+                ephemeral_x25519,
+                proof,
+            } => {
+                let mut out = Vec::with_capacity(Self::PASSWORD_WIRE_LEN);
+                out.push(AUTH_METHOD_PASSWORD);
+                out.extend_from_slice(ephemeral_x25519);
+                out.extend_from_slice(proof);
+                out
+            }
+        }
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, ProtoError> {
         let mut reader = Reader::new(bytes);
-        let ed25519_pub = reader.take_array::<32>()?;
-        let ephemeral_x25519 = reader.take_array::<32>()?;
-        let signature = reader.take_array::<64>()?;
-        reader.finish()?;
-        Ok(Self {
-            ed25519_pub,
-            ephemeral_x25519,
-            signature,
-        })
+        if bytes.len() == Self::LEGACY_ED25519_WIRE_LEN {
+            let ed25519_pub = reader.take_array::<32>()?;
+            let ephemeral_x25519 = reader.take_array::<32>()?;
+            let signature = reader.take_array::<64>()?;
+            reader.finish()?;
+            return Ok(Self::Ed25519 {
+                ed25519_pub,
+                ephemeral_x25519,
+                signature,
+            });
+        }
+
+        let method = reader.take_u8()?;
+        match method {
+            AUTH_METHOD_ED25519 => {
+                let ed25519_pub = reader.take_array::<32>()?;
+                let ephemeral_x25519 = reader.take_array::<32>()?;
+                let signature = reader.take_array::<64>()?;
+                reader.finish()?;
+                Ok(Self::Ed25519 {
+                    ed25519_pub,
+                    ephemeral_x25519,
+                    signature,
+                })
+            }
+            AUTH_METHOD_PASSWORD => {
+                let ephemeral_x25519 = reader.take_array::<32>()?;
+                let proof = reader.take_array::<32>()?;
+                reader.finish()?;
+                Ok(Self::Password {
+                    ephemeral_x25519,
+                    proof,
+                })
+            }
+            _ => Err(ProtoError::InvalidPayload("unknown AuthResponse method")),
+        }
     }
 }
 
@@ -388,7 +472,7 @@ impl KeyEvent {
 mod tests {
     use super::{
         AuthChallenge, AuthResponse, KeyEvent, LookupHost, LookupResult, MouseButton, MouseMove,
-        MouseScroll, RegisterHost, RelayToken,
+        MouseScroll, RegisterHost, RelayToken, AUTH_METHOD_ED25519, AUTH_METHOD_PASSWORD,
     };
     use crate::error::ProtoError;
 
@@ -397,26 +481,61 @@ mod tests {
         let msg = AuthChallenge {
             nonce: [0x11; 32],
             ephemeral_x25519: [0x22; 32],
+            auth_methods: AUTH_METHOD_ED25519 | AUTH_METHOD_PASSWORD,
         };
         let raw = msg.encode();
         assert_eq!(raw.len(), AuthChallenge::WIRE_LEN);
         assert_eq!(AuthChallenge::decode(&raw).unwrap(), msg);
+
+        // Legacy 64-byte AuthChallenge defaults to AUTH_METHOD_ED25519.
+        let legacy = AuthChallenge::decode(&raw[..64]).unwrap();
+        assert_eq!(legacy.auth_methods, AUTH_METHOD_ED25519);
+
+        // Truncated or unknown flags must fail.
         assert!(matches!(
             AuthChallenge::decode(&raw[..63]),
+            Err(ProtoError::InvalidPayload(_))
+        ));
+        let mut bad_flags = raw.clone();
+        bad_flags[64] = 0x00;
+        assert!(matches!(
+            AuthChallenge::decode(&bad_flags),
+            Err(ProtoError::InvalidPayload(_))
+        ));
+        bad_flags[64] = 0x80;
+        assert!(matches!(
+            AuthChallenge::decode(&bad_flags),
             Err(ProtoError::InvalidPayload(_))
         ));
     }
 
     #[test]
     fn test_auth_response_roundtrip() {
-        let msg = AuthResponse {
+        let ed = AuthResponse::Ed25519 {
             ed25519_pub: [0xAA; 32],
             ephemeral_x25519: [0xBB; 32],
             signature: [0xCC; 64],
         };
-        let raw = msg.encode();
-        assert_eq!(raw.len(), AuthResponse::WIRE_LEN);
-        assert_eq!(AuthResponse::decode(&raw).unwrap(), msg);
+        let raw_ed = ed.encode();
+        assert_eq!(raw_ed.len(), AuthResponse::ED25519_WIRE_LEN);
+        assert_eq!(AuthResponse::decode(&raw_ed).unwrap(), ed);
+        // Legacy 128-byte untagged Ed25519 response still decodes.
+        assert_eq!(AuthResponse::decode(&raw_ed[1..]).unwrap(), ed);
+
+        let pw = AuthResponse::Password {
+            ephemeral_x25519: [0x44; 32],
+            proof: [0x55; 32],
+        };
+        let raw_pw = pw.encode();
+        assert_eq!(raw_pw.len(), AuthResponse::PASSWORD_WIRE_LEN);
+        assert_eq!(AuthResponse::decode(&raw_pw).unwrap(), pw);
+
+        let mut bad = raw_pw;
+        bad[0] = 0x7F;
+        assert!(matches!(
+            AuthResponse::decode(&bad),
+            Err(ProtoError::InvalidPayload(_))
+        ));
     }
 
     #[test]

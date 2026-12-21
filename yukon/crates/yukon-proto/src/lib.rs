@@ -12,7 +12,12 @@ pub mod transport;
 pub use cipher::{EncryptedReader, EncryptedStream, EncryptedWriter};
 pub use error::ProtoError;
 pub use frame::{FrameHeader, HEADER_LEN, MAX_PAYLOAD_LEN, PROTOCOL_MAGIC};
-pub use handshake::{accept_handshake, complete_initiator_handshake, initiate_handshake};
+pub use handshake::{
+    accept_handshake, accept_handshake_with_policy, complete_initiator_handshake,
+    complete_initiator_password_handshake, initiate_handshake, initiate_handshake_password,
+    read_auth_challenge, AuthorizedKeysSource, HostAuthPolicy, PeerIdentity,
+    DEFAULT_AUTH_FAILURE_DELAY,
+};
 pub use keys::{
     decode_hex_32, default_ssh_dir, encode_hex, generate_session_password, load_authorized_keys,
     load_or_generate_keypair, load_ssh_private_key, SigningKey, VerifyingKey,
@@ -20,7 +25,7 @@ pub use keys::{
 pub use packet::PacketType;
 pub use payload::{
     AuthChallenge, AuthResponse, KeyEvent, LookupHost, LookupResult, MouseButton, MouseMove,
-    MouseScroll, RegisterHost, RelayToken,
+    MouseScroll, RegisterHost, RelayToken, AUTH_METHOD_ED25519, AUTH_METHOD_PASSWORD,
 };
 pub use transport::{configure_socket, read_raw_frame, write_raw_frame};
 
