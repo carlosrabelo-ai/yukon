@@ -34,7 +34,7 @@ Gates:
 | Id | Status | Depends on | Spec |
 | --- | --- | --- | --- |
 | 000 | `done` | none | [Constitution](000-constitution.md) |
-| 001 | `implementing` | 000 | [Foundation](001-foundation.md) |
+| 001 | `done` | 000 | [Foundation](001-foundation.md) |
 | 002 | `specified` | 001 | [Test infrastructure](002-test-infrastructure.md) |
 | 003 | `specified` | 001, 002 | [Protocol framing](003-proto-framing.md) |
 | 004 | `specified` | 003 | [Protocol E2E cryptography](004-proto-crypto.md) |
