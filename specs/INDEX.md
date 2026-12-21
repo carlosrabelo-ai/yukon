@@ -37,7 +37,7 @@ Gates:
 | 001 | `done` | 000 | [Foundation](001-foundation.md) |
 | 002 | `done` | 001 | [Test infrastructure](002-test-infrastructure.md) |
 | 003 | `done` | 001, 002 | [Protocol framing](003-proto-framing.md) |
-| 004 | `specified` | 003 | [Protocol E2E cryptography](004-proto-crypto.md) |
+| 004 | `implementing` | 003 | [Protocol E2E cryptography](004-proto-crypto.md) |
 | 005 | `specified` | 004 | [Remote host direct mode](005-host-direct.md) |
 | 006 | `specified` | 005 | [Remote host capture and input](006-host-capture-input.md) |
 | 007 | `specified` | 004, 006 | [Remote viewer direct mode](007-viewer-direct.md) |

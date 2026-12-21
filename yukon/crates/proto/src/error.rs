@@ -12,6 +12,8 @@ pub enum ProtoError {
     PayloadTooLarge(u32),
     /// Packet payload failed structural or length validation.
     InvalidPayload(&'static str),
+    /// Key or `authorized_keys` file could not be parsed.
+    InvalidKeyFile(&'static str),
     /// Underlying transport I/O error.
     Io(io::Error),
 }
@@ -23,6 +25,7 @@ impl fmt::Display for ProtoError {
             Self::UnknownPacketType(byte) => write!(f, "unknown packet type: 0x{byte:02X}"),
             Self::PayloadTooLarge(len) => write!(f, "payload length exceeds limit: {len} bytes"),
             Self::InvalidPayload(reason) => write!(f, "invalid payload: {reason}"),
+            Self::InvalidKeyFile(reason) => write!(f, "invalid key file: {reason}"),
             Self::Io(err) => write!(f, "I/O error: {err}"),
         }
     }
