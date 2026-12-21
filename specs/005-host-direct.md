@@ -1,6 +1,6 @@
 # 005 — Remote host direct mode
 
-- Status: `implementing`
+- Status: `done`
 - Depends on: `004`
 
 ## Goal
@@ -53,4 +53,4 @@ remote-host --listen <ip:port> [--fps <u32>] [--bitrate <u32>]
 Check a box only in the change that implements that task. One change implements one task and stops. Set this spec to `done` in [INDEX.md](INDEX.md) only when every box is checked. Prefer one git commit per task.
 
 - [x] 005.1 Implement `remote-host` direct CLI and key loading — parse `--listen`, `--fps`, `--bitrate`, load/generate `host.key`/`host.pub` and `authorized_keys`.
-- [ ] 005.2 Implement direct TCP listener and authenticated session handler — accept direct viewers, run E2E handshake, maintain `active_viewers` RAII guard, and add integration tests in `tests/host_direct.rs`.
+- [x] 005.2 Implement direct TCP listener and authenticated session handler — accept direct viewers, run E2E handshake, maintain `active_viewers` RAII guard, and add integration tests in `tests/host_direct.rs`.

@@ -6,3 +6,4 @@ license.workspace = true
 
 [dependencies]
 proto = { path = "../proto" }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
