@@ -1,6 +1,8 @@
 use std::fmt;
 use std::io;
 
+use crate::packet::PacketType;
+
 /// Errors returned by protocol framing, decoding, and transport operations.
 #[derive(Debug)]
 pub enum ProtoError {
@@ -14,6 +16,15 @@ pub enum ProtoError {
     InvalidPayload(&'static str),
     /// Key or `authorized_keys` file could not be parsed.
     InvalidKeyFile(&'static str),
+    /// Peer Ed25519 public key is not present in the authorized set.
+    UnauthorizedPeer,
+    /// Peer Ed25519 signature verification failed.
+    AuthenticationFailed,
+    /// Received a different packet type than expected by the protocol state.
+    UnexpectedPacket {
+        expected: PacketType,
+        actual: PacketType,
+    },
     /// AEAD nonce counter reached `u64::MAX`.
     NonceOverflow,
     /// AEAD encryption failed.
@@ -32,6 +43,11 @@ impl fmt::Display for ProtoError {
             Self::PayloadTooLarge(len) => write!(f, "payload length exceeds limit: {len} bytes"),
             Self::InvalidPayload(reason) => write!(f, "invalid payload: {reason}"),
             Self::InvalidKeyFile(reason) => write!(f, "invalid key file: {reason}"),
+            Self::UnauthorizedPeer => write!(f, "peer public key is not authorized"),
+            Self::AuthenticationFailed => write!(f, "peer signature authentication failed"),
+            Self::UnexpectedPacket { expected, actual } => {
+                write!(f, "unexpected packet {actual:?} (expected {expected:?})")
+            }
             Self::NonceOverflow => write!(f, "AEAD nonce counter overflow"),
             Self::EncryptionFailed => write!(f, "AEAD encryption failed"),
             Self::DecryptionFailed => write!(f, "AEAD decryption or authentication failed"),

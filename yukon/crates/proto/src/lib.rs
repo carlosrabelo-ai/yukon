@@ -3,6 +3,7 @@
 pub mod cipher;
 pub mod error;
 pub mod frame;
+pub mod handshake;
 pub mod keys;
 pub mod packet;
 pub mod payload;
@@ -11,6 +12,7 @@ pub mod transport;
 pub use cipher::{EncryptedReader, EncryptedStream, EncryptedWriter};
 pub use error::ProtoError;
 pub use frame::{FrameHeader, HEADER_LEN, MAX_PAYLOAD_LEN, PROTOCOL_MAGIC};
+pub use handshake::{accept_handshake, initiate_handshake};
 pub use keys::{
     decode_hex_32, encode_hex, load_authorized_keys, load_or_generate_keypair, SigningKey,
     VerifyingKey,

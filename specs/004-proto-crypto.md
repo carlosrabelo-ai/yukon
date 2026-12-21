@@ -1,6 +1,6 @@
 # 004 — Protocol E2E cryptography
 
-- Status: `implementing`
+- Status: `done`
 - Depends on: `003`
 
 ## Goal
@@ -68,4 +68,4 @@ Check a box only in the change that implements that task. One change implements 
 
 - [x] 004.1 Implement Ed25519 key persistence and `authorized_keys` — add `crates/proto/src/keys.rs` with file generation/reload and unit tests.
 - [x] 004.2 Implement `EncryptedStream` ChaCha20-Poly1305 framing — add `crates/proto/src/cipher.rs` with incremental nonces, header AAD, and tamper tests.
-- [ ] 004.3 Implement X25519+Ed25519 handshake — add `crates/proto/src/handshake.rs` deriving directional session keys and loopback integration tests.
+- [x] 004.3 Implement X25519+Ed25519 handshake — add `crates/proto/src/handshake.rs` deriving directional session keys and loopback integration tests.
