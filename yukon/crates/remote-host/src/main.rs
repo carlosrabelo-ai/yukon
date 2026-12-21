@@ -1,38 +1,44 @@
 use std::env;
 use std::process::ExitCode;
 
-const USAGE: &str = "\
-remote-host - Yukon remote desktop host agent
-
-USAGE:
-    remote-host --listen <ip:port> [--server <ip:port> --id <host_id>] [--fps <u32>] [--bitrate <u32>]
-
-OPTIONS:
-    --listen <ip:port>     Local address for direct viewer connections
-    --server <ip:port>     Optional rendezvous server address
-    --id <host_id>         Host identifier registered on the rendezvous server
-    --fps <u32>            Target frames per second (default: 30)
-    --bitrate <u32>        Target video bitrate in bps (default: 2000000)
-    -h, --help             Print help information
-    -V, --version          Print version information
-";
+use proto::encode_hex;
+use remote_host::config::{load_identity, parse_args, CliAction, USAGE};
 
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args().skip(1).collect();
-    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
-        print!("{USAGE}");
-        return ExitCode::SUCCESS;
+    match parse_args(env::args().skip(1)) {
+        Ok(CliAction::Help) => {
+            print!("{USAGE}");
+            ExitCode::SUCCESS
+        }
+        Ok(CliAction::Version) => {
+            println!(
+                "{} {} (proto magic 0x{:02X})",
+                env!("CARGO_PKG_NAME"),
+                env!("CARGO_PKG_VERSION"),
+                proto::PROTOCOL_MAGIC
+            );
+            ExitCode::SUCCESS
+        }
+        Ok(CliAction::Run(config)) => match load_identity(&config) {
+            Ok(identity) => {
+                println!(
+                    "remote-host ready on {} (fps={}, bitrate={}, pub={}, authorized_keys={})",
+                    config.listen,
+                    config.fps,
+                    config.bitrate,
+                    encode_hex(identity.signing_key.verifying_key().as_bytes()),
+                    identity.authorized_keys.len()
+                );
+                ExitCode::SUCCESS
+            }
+            Err(err) => {
+                eprintln!("remote-host: failed to load identity: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        Err(err) => {
+            eprintln!("remote-host: {err}\nRun with --help for usage.");
+            ExitCode::FAILURE
+        }
     }
-    if args.iter().any(|a| a == "-V" || a == "--version") {
-        println!(
-            "{} {} (proto magic 0x{:02X})",
-            env!("CARGO_PKG_NAME"),
-            env!("CARGO_PKG_VERSION"),
-            proto::PROTOCOL_MAGIC
-        );
-        return ExitCode::SUCCESS;
-    }
-
-    eprintln!("remote-host: missing or unsupported arguments; run with --help");
-    ExitCode::FAILURE
 }

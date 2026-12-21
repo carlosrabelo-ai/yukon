@@ -38,7 +38,7 @@ Gates:
 | 002 | `done` | 001 | [Test infrastructure](002-test-infrastructure.md) |
 | 003 | `done` | 001, 002 | [Protocol framing](003-proto-framing.md) |
 | 004 | `done` | 003 | [Protocol E2E cryptography](004-proto-crypto.md) |
-| 005 | `specified` | 004 | [Remote host direct mode](005-host-direct.md) |
+| 005 | `implementing` | 004 | [Remote host direct mode](005-host-direct.md) |
 | 006 | `specified` | 005 | [Remote host capture and input](006-host-capture-input.md) |
 | 007 | `specified` | 004, 006 | [Remote viewer direct mode](007-viewer-direct.md) |
 | 008 | `specified` | 003, 004 | [Rendezvous server](008-rendezvous-server.md) |
