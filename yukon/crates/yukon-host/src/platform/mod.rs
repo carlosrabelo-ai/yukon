@@ -126,6 +126,7 @@ pub fn create_default_input_injector() -> Result<Box<dyn InputInjector>, HostErr
 pub async fn create_default_desktop_backends(
     fps: u32,
     reselect: bool,
+    managed: bool,
     shutdown_notify: std::sync::Arc<tokio::sync::Notify>,
 ) -> (
     Result<Box<dyn ScreenCapturer>, HostError>,
@@ -134,7 +135,9 @@ pub async fn create_default_desktop_backends(
     #[cfg(target_os = "linux")]
     {
         if wayland::is_wayland_session() {
-            return match wayland::create_wayland_backends(fps, reselect, shutdown_notify).await {
+            return match wayland::create_wayland_backends(fps, reselect, managed, shutdown_notify)
+                .await
+            {
                 Ok((capturer, Some(injector))) => (Ok(capturer), Ok(injector)),
                 Ok((capturer, None)) => (Ok(capturer), linux::create_input_injector()),
                 Err(err) => (Err(err), linux::create_input_injector()),
@@ -146,14 +149,14 @@ pub async fn create_default_desktop_backends(
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = (fps, reselect, shutdown_notify);
+        let _ = (fps, reselect, managed, shutdown_notify);
         let capturer = windows::DxgiCapturer::new().map(|c| Box::new(c) as Box<dyn ScreenCapturer>);
         let injector = Ok(Box::new(windows::Win32InputInjector::new()) as Box<dyn InputInjector>);
         (capturer, injector)
     }
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
-        let _ = (fps, reselect, shutdown_notify);
+        let _ = (fps, reselect, managed, shutdown_notify);
         (create_default_capturer(), create_default_input_injector())
     }
 }

@@ -99,6 +99,7 @@ async fn main() -> ExitCode {
             let (capturer_res, injector_res) = create_default_desktop_backends(
                 config.fps,
                 config.reselect,
+                false,
                 Arc::clone(&shutdown_notify),
             )
             .await;

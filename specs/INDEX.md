@@ -48,4 +48,4 @@ Gates:
 | 010 | `done` | 006, 008, 009 | [Release and cross-compilation](010-cross-compilation.md) |
 | 011 | `done` | 001..010 | [Documentation](011-documentation.md) |
 | 012 | `done` | 004, 005, 007, 009 | [Password and OpenSSH key authentication](012-password-and-ssh-auth.md) |
-| 013 | `draft` | 005, 006, 007, 012 | [Managed host mode, Wayland/DRM capture, and local control panel](013-managed-host-and-control-panel.md) |
+| 013 | `implementing` | 005, 006, 007, 012 | [Managed host mode, Wayland/DRM capture, and local control panel](013-managed-host-and-control-panel.md) |

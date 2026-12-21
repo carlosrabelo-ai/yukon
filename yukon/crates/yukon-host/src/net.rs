@@ -173,6 +173,21 @@ pub async fn handle_viewer_session(
     Ok(())
 }
 
+/// Returns `true` if a session error represents a normal viewer TCP disconnect.
+#[must_use]
+pub fn is_clean_disconnect(err: &ProtoError) -> bool {
+    matches!(
+        err,
+        ProtoError::Io(io_err)
+            if matches!(
+                io_err.kind(),
+                io::ErrorKind::UnexpectedEof
+                    | io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::BrokenPipe
+            )
+    )
+}
+
 /// Accepts direct incoming TCP connections and spawns an authenticated session task for each.
 pub async fn run_direct_listener(listener: TcpListener, state: Arc<HostState>) -> io::Result<()> {
     loop {
@@ -180,8 +195,39 @@ pub async fn run_direct_listener(listener: TcpListener, state: Arc<HostState>) -
         let session_state = Arc::clone(&state);
         tokio::spawn(async move {
             if let Err(err) = handle_viewer_session(stream, session_state).await {
-                eprintln!("yukon-host: session {peer_addr} ended: {err}");
+                if is_clean_disconnect(&err) {
+                    println!("yukon-host: viewer {peer_addr} disconnected");
+                } else {
+                    eprintln!("yukon-host: session {peer_addr} ended: {err}");
+                }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use yukon_proto::ProtoError;
+
+    use super::is_clean_disconnect;
+
+    #[test]
+    fn test_clean_disconnect_classification() {
+        assert!(is_clean_disconnect(&ProtoError::Io(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "early eof"
+        ))));
+        assert!(is_clean_disconnect(&ProtoError::Io(io::Error::new(
+            io::ErrorKind::ConnectionReset,
+            "reset"
+        ))));
+        assert!(is_clean_disconnect(&ProtoError::Io(io::Error::new(
+            io::ErrorKind::BrokenPipe,
+            "broken pipe"
+        ))));
+        assert!(!is_clean_disconnect(&ProtoError::AuthenticationFailed));
+        assert!(!is_clean_disconnect(&ProtoError::DecryptionFailed));
     }
 }

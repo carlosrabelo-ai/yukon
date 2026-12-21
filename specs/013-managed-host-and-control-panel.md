@@ -1,6 +1,6 @@
 # 013 — Managed Host Mode, Wayland/DRM Capture, and Local Control Panel
 
-- Status: `draft`
+- Status: `implementing`
 - Depends on: `005`, `006`, `007`, `012`
 
 ## Goal
@@ -105,7 +105,7 @@ From [000-constitution.md](000-constitution.md):
 
 Check a box only in the change that implements that task. One change implements one task and stops. Set this spec to `done` in [INDEX.md](INDEX.md) only when every box is checked. Prefer one git commit per task.
 
-- [ ] 013.1 Finalize Wayland PipeWire capture, portal input, pipeline non-blocking capture, and viewer Wayland redraw — polish disconnect logging (`viewer disconnected` on `UnexpectedEof`), log `RemoteDesktop` fallback reasons, ensure `--reselect` and `Session::Closed` handling (respecting managed mode), and verify `make quality`.
+- [x] 013.1 Finalize Wayland PipeWire capture, portal input, pipeline non-blocking capture, and viewer Wayland redraw — polish disconnect logging (`viewer disconnected` on `UnexpectedEof`), log `RemoteDesktop` fallback reasons, ensure `--reselect` and `Session::Closed` handling (respecting managed mode), and verify `make quality`.
 - [ ] 013.2 Add managed config file, `--view-only` live input gating, `--monitor` / `--capture` flags, and salted admin password hashing (`--hash-password`) — extend `crates/yukon-host/src/config.rs` and `pipeline.rs` with unit tests.
 - [ ] 013.3 Implement zero-prompt Linux DRM/KMS capture backend and cross-platform multi-monitor selection — add `crates/yukon-host/src/platform/drm_capture.rs` (linear mmap + `dlopen` GBM/EGL readback for tiled buffers), X11 RandR monitor cropping in `linux.rs`, Windows DXGI output selection in `windows.rs`, and live monitor switching in `pipeline.rs`.
 - [ ] 013.4 Implement embedded pure-Rust local Web Control Panel (`--control-listen`) — add `crates/yukon-host/src/control.rs` and embedded HTML/CSS/JS UI supporting status inspection, admin password authentication (cookie + header, constant-time + 500ms failure delay), live monitor switch, view-only/input toggle, and admin-authenticated shutdown, with loopback integration tests.

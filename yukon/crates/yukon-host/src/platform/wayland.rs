@@ -1512,10 +1512,11 @@ async fn open_portal_session_once(
 /// When `reselect` is `true`, any previously saved restore token is cleared so the desktop
 /// portal displays the monitor / keyboard+mouse selection dialog again.
 /// When the user stops sharing from the desktop indicator (`Session::Closed`), `shutdown_notify`
-/// is triggered so `yukon-host` exits cleanly.
+/// is triggered in interactive mode (`managed == false`) so `yukon-host` exits cleanly.
 pub async fn create_wayland_backends(
     fps: u32,
     reselect: bool,
+    managed: bool,
     shutdown_notify: Arc<Notify>,
 ) -> Result<(Box<dyn ScreenCapturer>, Option<Box<dyn InputInjector>>), HostError> {
     let conn = Connection::session()
@@ -1552,22 +1553,27 @@ pub async fn create_wayland_backends(
         Err(err) => Err(err),
     };
 
-    let (session_path, node_id, logical_size, has_remote_input, new_token) = match session_result {
-        Ok(res) => res,
-        Err(rd_err) => {
-            // If user explicitly cancelled, do not pop up a second ScreenCast dialog.
-            if rd_err.to_string().contains("cancelled") {
-                return Err(rd_err);
+    let (session_path, node_id, logical_size, has_remote_input, new_token, used_remote_desktop) =
+        match session_result {
+            Ok((path, node, size, input, tok)) => (path, node, size, input, tok, true),
+            Err(rd_err) => {
+                // If user explicitly cancelled, do not pop up a second ScreenCast dialog.
+                if rd_err.to_string().contains("cancelled") {
+                    return Err(rd_err);
+                }
+                eprintln!(
+                    "yukon-host: Wayland RemoteDesktop portal unavailable ({rd_err}); falling back to ScreenCast-only"
+                );
+                let (path, node, size, input, tok) = open_portal_session_once(&conn, false, None)
+                    .await
+                    .map_err(|sc_err| {
+                        HostError::Capture(format!(
+                            "Wayland portal initialization failed (RemoteDesktop: {rd_err}; ScreenCast: {sc_err})"
+                        ))
+                    })?;
+                (path, node, size, input, tok, false)
             }
-            open_portal_session_once(&conn, false, None)
-                .await
-                .map_err(|sc_err| {
-                    HostError::Capture(format!(
-                        "Wayland portal initialization failed (RemoteDesktop: {rd_err}; ScreenCast: {sc_err})"
-                    ))
-                })?
-        }
-    };
+        };
 
     if let Some(tok) = new_token {
         save_restore_token(&tok);
@@ -1588,10 +1594,16 @@ pub async fn create_wayland_backends(
             {
                 if let Ok(mut closed_stream) = sess_proxy.receive_signal("Closed").await {
                     if closed_stream.next().await.is_some() {
-                        eprintln!(
-                            "yukon-host: Wayland sharing session closed from desktop indicator; shutting down"
-                        );
-                        shutdown_notify.notify_waiters();
+                        if managed {
+                            eprintln!(
+                                "yukon-host: Wayland sharing session was closed from desktop indicator (managed mode keeps host running)"
+                            );
+                        } else {
+                            eprintln!(
+                                "yukon-host: Wayland sharing session closed from desktop indicator; shutting down"
+                            );
+                            shutdown_notify.notify_waiters();
+                        }
                     }
                 }
             }
@@ -1634,7 +1646,15 @@ pub async fn create_wayland_backends(
             shared,
         )))
     } else {
-        println!("yukon-host: Wayland PipeWire capture active (node={node_id}, input=fallback)");
+        if used_remote_desktop {
+            println!(
+                "yukon-host: Wayland PipeWire capture active (node={node_id}, input=fallback; enable Remote Interactions with --reselect for full Wayland keyboard/mouse)"
+            );
+        } else {
+            println!(
+                "yukon-host: Wayland PipeWire capture active (node={node_id}, input=fallback)"
+            );
+        }
         None
     };
 
