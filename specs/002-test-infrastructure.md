@@ -1,6 +1,6 @@
 # 002 — Test infrastructure
 
-- Status: `implementing`
+- Status: `done`
 - Depends on: `001`
 
 ## Goal
@@ -48,4 +48,4 @@ Check a box only in the change that implements that task. One change implements 
 
 - [x] 002.1 Add `.make/` build, test, and clean scripts — create executable `.make/build.sh`, `.make/test.sh`, and `.make/clean.sh`, verified by running each script.
 - [x] 002.2 Add `.make/quality.sh` — implement fmt, clippy, test, forbidden-dependency audit, and `todo!()`/`unimplemented!()` audit, verified by running `.make/quality.sh`.
-- [ ] 002.3 Add root `Makefile` — wire `help`, `build`, `release`, `test`, `quality`, and `clean` to `.make/`, verified by `make quality`.
+- [x] 002.3 Add root `Makefile` — wire `help`, `build`, `release`, `test`, `quality`, and `clean` to `.make/`, verified by `make quality`.
