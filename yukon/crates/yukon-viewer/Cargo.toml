@@ -6,10 +6,11 @@ license.workspace = true
 
 [dependencies]
 openh264 = "0.9"
-yukon-proto = { path = "../yukon-proto" }
+rpassword = "7"
 softbuffer = "0.4"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 winit = "0.30"
+yukon-proto = { path = "../yukon-proto" }
 
 [dev-dependencies]
 yukon-host = { path = "../yukon-host" }

@@ -5,53 +5,21 @@ use std::thread;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc::{self, UnboundedReceiver};
 use winit::event_loop::{EventLoop, EventLoopProxy};
-use yukon_proto::{encode_hex, PacketType, SigningKey};
-use yukon_viewer::config::{load_identity, parse_args, CliAction, ConnectMode, USAGE};
-use yukon_viewer::connect::{connect_direct, connect_smart, list_online_hosts, ConnectTransport};
+use yukon_proto::{EncryptedStream, PacketType};
+use yukon_viewer::config::{
+    parse_args, prompt_secret, resolve_auth, CliAction, ConnectMode, USAGE,
+};
+use yukon_viewer::connect::{
+    connect_direct_with_auth, connect_smart_with_auth, list_online_hosts, ConnectTransport,
+};
 use yukon_viewer::ui::{run_viewer_ui, OutgoingInput, ViewerEvent};
 use yukon_viewer::video::VideoDecoder;
 
 async fn run_network_session(
-    mode: ConnectMode,
-    signing_key: SigningKey,
+    stream: EncryptedStream<TcpStream>,
     proxy: EventLoopProxy<ViewerEvent>,
     mut input_rx: UnboundedReceiver<OutgoingInput>,
 ) {
-    let stream = match mode {
-        ConnectMode::Direct(addr) => match connect_direct(addr, &signing_key).await {
-            Ok(s) => s,
-            Err(err) => {
-                let _ = proxy.send_event(ViewerEvent::Disconnected(format!(
-                    "failed to connect to {addr}: {err}"
-                )));
-                return;
-            }
-        },
-        ConnectMode::SmartConnect { server, host_id } => {
-            match connect_smart(server, &host_id, &signing_key).await {
-                Ok((s, transport)) => {
-                    match transport {
-                        ConnectTransport::Direct(ep) => {
-                            println!("yukon-viewer: connected directly to '{host_id}' via {ep}");
-                        }
-                        ConnectTransport::Relay(srv) => {
-                            println!(
-                                "yukon-viewer: connected to '{host_id}' via zero-copy relay {srv}"
-                            );
-                        }
-                    }
-                    s
-                }
-                Err(err) => {
-                    let _ = proxy.send_event(ViewerEvent::Disconnected(format!(
-                        "failed to connect to '{host_id}' via {server}: {err}"
-                    )));
-                    return;
-                }
-            }
-        }
-    };
-
     let (mut reader, mut writer) = stream.split_with(TcpStream::into_split);
 
     if let Err(err) = writer
@@ -185,31 +153,76 @@ fn main() -> ExitCode {
             }
         }
         Ok(CliAction::Run(config)) => {
-            let signing_key = match load_identity(&config) {
-                Ok(key) => key,
+            let mut prompt = |msg: &str| prompt_secret(msg);
+            let auth = match resolve_auth(&config, &mut prompt) {
+                Ok(a) => a,
                 Err(err) => {
-                    eprintln!("yukon-viewer: failed to load identity: {err}");
+                    eprintln!("yukon-viewer: failed to load credentials: {err}");
                     return ExitCode::FAILURE;
                 }
             };
 
             let title = match &config.mode {
                 ConnectMode::Direct(ip) => {
-                    println!(
-                        "yukon-viewer connecting to {} (pub={})",
-                        ip,
-                        encode_hex(signing_key.verifying_key().as_bytes())
-                    );
+                    println!("yukon-viewer connecting to {ip}...");
                     format!("Yukon — {ip}")
                 }
                 ConnectMode::SmartConnect { server, host_id } => {
-                    println!(
-                        "yukon-viewer connecting to '{}' via {} (pub={})",
-                        host_id,
-                        server,
-                        encode_hex(signing_key.verifying_key().as_bytes())
-                    );
+                    println!("yukon-viewer connecting to '{host_id}' via {server}...");
                     format!("Yukon — {host_id}")
+                }
+            };
+
+            let rt = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(err) => {
+                    eprintln!("yukon-viewer: failed to initialize runtime: {err}");
+                    return ExitCode::FAILURE;
+                }
+            };
+
+            let stream = match &config.mode {
+                ConnectMode::Direct(addr) => {
+                    match rt.block_on(connect_direct_with_auth(*addr, &auth, &mut prompt)) {
+                        Ok(s) => s,
+                        Err(err) => {
+                            eprintln!("yukon-viewer: failed to connect to {addr}: {err}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                }
+                ConnectMode::SmartConnect { server, host_id } => {
+                    match rt.block_on(connect_smart_with_auth(
+                        *server,
+                        host_id,
+                        &auth,
+                        &mut prompt,
+                    )) {
+                        Ok((s, transport)) => {
+                            match transport {
+                                ConnectTransport::Direct(ep) => {
+                                    println!(
+                                        "yukon-viewer: connected directly to '{host_id}' via {ep}"
+                                    );
+                                }
+                                ConnectTransport::Relay(srv) => {
+                                    println!(
+                                        "yukon-viewer: connected to '{host_id}' via zero-copy relay {srv}"
+                                    );
+                                }
+                            }
+                            s
+                        }
+                        Err(err) => {
+                            eprintln!(
+                                "yukon-viewer: failed to connect to '{host_id}' via {server}: {err}"
+                            );
+                            return ExitCode::FAILURE;
+                        }
+                    }
                 }
             };
 
@@ -223,21 +236,8 @@ fn main() -> ExitCode {
             let proxy = event_loop.create_proxy();
             let (input_tx, input_rx) = mpsc::unbounded_channel();
 
-            let mode = config.mode;
             thread::spawn(move || {
-                let rt = match tokio::runtime::Builder::new_multi_thread()
-                    .enable_all()
-                    .build()
-                {
-                    Ok(rt) => rt,
-                    Err(err) => {
-                        let _ = proxy.send_event(ViewerEvent::Disconnected(format!(
-                            "failed to start async runtime: {err}"
-                        )));
-                        return;
-                    }
-                };
-                rt.block_on(run_network_session(mode, signing_key, proxy, input_rx));
+                rt.block_on(run_network_session(stream, proxy, input_rx));
             });
 
             if let Err(err) = run_viewer_ui(event_loop, title, input_tx) {

@@ -6,9 +6,12 @@ use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio::time;
 use yukon_proto::{
-    configure_socket, initiate_handshake, read_raw_frame, write_raw_frame, EncryptedStream,
+    complete_initiator_handshake, complete_initiator_password_handshake, configure_socket,
+    read_auth_challenge, read_raw_frame, write_raw_frame, AuthChallenge, EncryptedStream,
     LookupHost, LookupResult, PacketType, ProtoError, RelayToken, SigningKey,
 };
+
+use crate::config::ViewerAuth;
 
 /// Strict direct TCP connection timeout before Smart Connect falls back to relay.
 pub const DIRECT_CONNECT_TIMEOUT: Duration = Duration::from_millis(400);
@@ -20,14 +23,81 @@ pub enum ConnectTransport {
     Relay(SocketAddr),
 }
 
-/// Opens a direct TCP connection (`TCP_NODELAY = true`) and completes the E2E handshake.
+async fn authenticate_with_challenge<F>(
+    stream: TcpStream,
+    challenge: AuthChallenge,
+    auth: &ViewerAuth,
+    prompt_fn: &mut F,
+) -> Result<EncryptedStream<TcpStream>, ProtoError>
+where
+    F: FnMut(&str) -> io::Result<String>,
+{
+    match auth {
+        ViewerAuth::Ed25519(key) => {
+            if !challenge.supports_ed25519() {
+                return Err(ProtoError::Io(io::Error::new(
+                    ErrorKind::PermissionDenied,
+                    "host does not accept SSH/Ed25519 key authentication (use --password or --password-prompt)",
+                )));
+            }
+            complete_initiator_handshake(stream, challenge, key).await
+        }
+        ViewerAuth::Password(maybe_pw) => {
+            if !challenge.supports_password() {
+                return Err(ProtoError::Io(io::Error::new(
+                    ErrorKind::PermissionDenied,
+                    "host does not accept password authentication; pass -i <path> or configure ~/.ssh/id_ed25519",
+                )));
+            }
+            let password = match maybe_pw {
+                Some(pw) => pw.clone(),
+                None => prompt_fn("Host password: ")?,
+            };
+            complete_initiator_password_handshake(stream, challenge, &password).await
+        }
+        ViewerAuth::Auto { ssh_key } => {
+            if challenge.supports_ed25519() {
+                if let Some(key) = ssh_key {
+                    return complete_initiator_handshake(stream, challenge, key).await;
+                }
+            }
+            if challenge.supports_password() {
+                let password = prompt_fn("Host password: ")?;
+                return complete_initiator_password_handshake(stream, challenge, &password).await;
+            }
+            Err(ProtoError::Io(io::Error::new(
+                ErrorKind::PermissionDenied,
+                "host requires SSH key authentication; pass -i <path> or create ~/.ssh/id_ed25519",
+            )))
+        }
+    }
+}
+
+/// Opens a direct TCP connection (`TCP_NODELAY = true`) and completes the E2E handshake using `auth`.
+pub async fn connect_direct_with_auth<F>(
+    addr: SocketAddr,
+    auth: &ViewerAuth,
+    prompt_fn: &mut F,
+) -> Result<EncryptedStream<TcpStream>, ProtoError>
+where
+    F: FnMut(&str) -> io::Result<String>,
+{
+    let mut stream = TcpStream::connect(addr).await?;
+    configure_socket(&stream)?;
+    let challenge = read_auth_challenge(&mut stream).await?;
+    authenticate_with_challenge(stream, challenge, auth, prompt_fn).await
+}
+
+/// Opens a direct TCP connection (`TCP_NODELAY = true`) and completes the Ed25519 E2E handshake.
 pub async fn connect_direct(
     addr: SocketAddr,
     signing_key: &SigningKey,
 ) -> Result<EncryptedStream<TcpStream>, ProtoError> {
-    let stream = TcpStream::connect(addr).await?;
-    configure_socket(&stream)?;
-    initiate_handshake(stream, signing_key).await
+    let auth = ViewerAuth::Ed25519(signing_key.clone());
+    let mut unused_prompt = |_: &str| -> io::Result<String> {
+        Err(io::Error::new(ErrorKind::Unsupported, "unexpected prompt"))
+    };
+    connect_direct_with_auth(addr, &auth, &mut unused_prompt).await
 }
 
 /// Queries the rendezvous server with `LookupHost(host_id)` and returns its `LookupResult`.
@@ -55,13 +125,17 @@ pub async fn list_online_hosts(server: SocketAddr) -> Result<Vec<String>, ProtoE
     Ok(result.host_list)
 }
 
-/// Smart Connect: queries `server` for `host_id`, attempts direct TCP + E2E handshake within
-/// [`DIRECT_CONNECT_TIMEOUT`] (400ms), and automatically falls back to `RelayBind` on timeout/failure.
-pub async fn connect_smart(
+/// Smart Connect with dual authentication: probes direct TCP + `AuthChallenge` within
+/// [`DIRECT_CONNECT_TIMEOUT`] (400ms), falls back to `RelayBind`, then negotiates `auth`.
+pub async fn connect_smart_with_auth<F>(
     server: SocketAddr,
     host_id: &str,
-    signing_key: &SigningKey,
-) -> Result<(EncryptedStream<TcpStream>, ConnectTransport), ProtoError> {
+    auth: &ViewerAuth,
+    prompt_fn: &mut F,
+) -> Result<(EncryptedStream<TcpStream>, ConnectTransport), ProtoError>
+where
+    F: FnMut(&str) -> io::Result<String>,
+{
     let lookup = lookup_hosts(server, host_id).await?;
     if !lookup.found {
         return Err(ProtoError::Io(io::Error::new(
@@ -70,7 +144,8 @@ pub async fn connect_smart(
         )));
     }
 
-    if let Some((enc, addr)) = try_direct_endpoints(&lookup.endpoints, signing_key).await {
+    if let Some((stream, challenge, addr)) = probe_direct_endpoints(&lookup.endpoints).await {
+        let enc = authenticate_with_challenge(stream, challenge, auth, prompt_fn).await?;
         return Ok((enc, ConnectTransport::Direct(addr)));
     }
 
@@ -94,14 +169,28 @@ pub async fn connect_smart(
     )
     .await?;
 
-    let enc = initiate_handshake(relay_stream, signing_key).await?;
+    let challenge = read_auth_challenge(&mut relay_stream).await?;
+    let enc = authenticate_with_challenge(relay_stream, challenge, auth, prompt_fn).await?;
     Ok((enc, ConnectTransport::Relay(server)))
 }
 
-async fn try_direct_endpoints(
-    endpoints: &[String],
+/// Smart Connect: queries `server` for `host_id`, attempts direct TCP + E2E handshake within
+/// [`DIRECT_CONNECT_TIMEOUT`] (400ms), and automatically falls back to `RelayBind` on timeout/failure.
+pub async fn connect_smart(
+    server: SocketAddr,
+    host_id: &str,
     signing_key: &SigningKey,
-) -> Option<(EncryptedStream<TcpStream>, SocketAddr)> {
+) -> Result<(EncryptedStream<TcpStream>, ConnectTransport), ProtoError> {
+    let auth = ViewerAuth::Ed25519(signing_key.clone());
+    let mut unused_prompt = |_: &str| -> io::Result<String> {
+        Err(io::Error::new(ErrorKind::Unsupported, "unexpected prompt"))
+    };
+    connect_smart_with_auth(server, host_id, &auth, &mut unused_prompt).await
+}
+
+async fn probe_direct_endpoints(
+    endpoints: &[String],
+) -> Option<(TcpStream, AuthChallenge, SocketAddr)> {
     let addrs: Vec<SocketAddr> = endpoints
         .iter()
         .filter_map(|ep| ep.parse::<SocketAddr>().ok())
@@ -114,16 +203,18 @@ async fn try_direct_endpoints(
     let mut handles = Vec::with_capacity(addrs.len());
 
     for addr in addrs {
-        let key = signing_key.clone();
         let tx = tx.clone();
         handles.push(tokio::spawn(async move {
             let attempt = async {
-                let stream = TcpStream::connect(addr).await?;
+                let mut stream = TcpStream::connect(addr).await?;
                 configure_socket(&stream)?;
-                initiate_handshake(stream, &key).await
+                let challenge = read_auth_challenge(&mut stream).await?;
+                Ok::<_, ProtoError>((stream, challenge))
             };
-            if let Ok(Ok(enc)) = time::timeout(DIRECT_CONNECT_TIMEOUT, attempt).await {
-                let _ = tx.send((enc, addr)).await;
+            if let Ok(Ok((stream, challenge))) =
+                time::timeout(DIRECT_CONNECT_TIMEOUT, attempt).await
+            {
+                let _ = tx.send((stream, challenge, addr)).await;
             }
         }));
     }
@@ -144,11 +235,17 @@ async fn try_direct_endpoints(
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use std::io;
+    use std::time::Duration;
 
     use tokio::net::TcpListener;
-    use yukon_proto::{accept_handshake, configure_socket, PacketType, ProtoError, SigningKey};
+    use yukon_proto::{
+        accept_handshake, accept_handshake_with_policy, configure_socket, HostAuthPolicy,
+        PacketType, PeerIdentity, ProtoError, SigningKey,
+    };
 
-    use super::connect_direct;
+    use super::{connect_direct, connect_direct_with_auth};
+    use crate::config::ViewerAuth;
 
     fn test_signing_key(seed: u8) -> SigningKey {
         SigningKey::from_bytes(&[seed; 32])
@@ -212,5 +309,37 @@ mod tests {
 
         let recv_res = enc.recv_packet().await;
         assert!(recv_res.is_err());
+    }
+
+    #[tokio::test]
+    async fn test_connect_direct_auto_prompts_password_when_host_password_only() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let policy = HostAuthPolicy::password_only("prompt-pass");
+
+        let host_task = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let (mut enc, id) = accept_handshake_with_policy(sock, &policy, Duration::ZERO)
+                .await
+                .unwrap();
+            assert_eq!(id, PeerIdentity::Password);
+            let (hdr, body) = enc.recv_packet().await.unwrap();
+            assert_eq!(hdr.msg_type, PacketType::Ping);
+            assert_eq!(body, b"hi");
+        });
+
+        let auth = ViewerAuth::Auto { ssh_key: None };
+        let mut prompt_calls = 0usize;
+        let mut fake_prompt = |_: &str| -> io::Result<String> {
+            prompt_calls += 1;
+            Ok("prompt-pass".to_owned())
+        };
+
+        let mut enc = connect_direct_with_auth(addr, &auth, &mut fake_prompt)
+            .await
+            .unwrap();
+        assert_eq!(prompt_calls, 1);
+        enc.send_packet(PacketType::Ping, 1, b"hi").await.unwrap();
+        host_task.await.unwrap();
     }
 }

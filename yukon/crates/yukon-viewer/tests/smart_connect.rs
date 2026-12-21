@@ -8,10 +8,13 @@ use tokio::time;
 use yukon_host::config::RendezvousConfig;
 use yukon_host::net::{run_direct_listener, HostState, VideoFramePacket, ViewerCommand};
 use yukon_host::rendezvous::{run_rendezvous_loop_with_backoff, ExponentialBackoff};
-use yukon_proto::{MouseMove, PacketType, SigningKey};
+use yukon_proto::{HostAuthPolicy, MouseMove, PacketType, SigningKey};
 use yukon_server::server::{run_server_with_config, HeartbeatConfig};
 use yukon_server::state::ServerState;
-use yukon_viewer::connect::{connect_smart, list_online_hosts, ConnectTransport};
+use yukon_viewer::config::ViewerAuth;
+use yukon_viewer::connect::{
+    connect_smart, connect_smart_with_auth, list_online_hosts, ConnectTransport,
+};
 
 fn test_key(seed: u8) -> SigningKey {
     SigningKey::from_bytes(&[seed; 32])
@@ -208,5 +211,86 @@ async fn test_viewer_list_prints_online_hosts() {
 
     h1.abort();
     h2.abort();
+    rdv_task.abort();
+}
+
+#[tokio::test]
+async fn test_smart_connect_authenticates_with_password_over_relay() {
+    let rdv_state = ServerState::new(None);
+    let rdv_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let rdv_addr = rdv_listener.local_addr().unwrap();
+    let rdv_task = tokio::spawn(async move {
+        let _ = run_server_with_config(rdv_listener, rdv_state, HeartbeatConfig::default()).await;
+    });
+
+    // Blackhole direct port so Smart Connect falls back to zero-copy relay after 400ms.
+    let blackhole_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let blackhole_addr = blackhole_listener.local_addr().unwrap();
+    let blackhole_task = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((sock, _)) = blackhole_listener.accept().await {
+            held.push(sock);
+        }
+    });
+
+    let (host_state, mut cmd_rx) = HostState::with_policy_and_delay(
+        HostAuthPolicy::password_only("relay-pw-99"),
+        Duration::ZERO,
+    );
+    let rdv_client_task = tokio::spawn(run_rendezvous_loop_with_backoff(
+        RendezvousConfig {
+            server: rdv_addr,
+            host_id: "pw-relay-pc".into(),
+        },
+        blackhole_addr,
+        test_key(0x55),
+        Arc::clone(&host_state),
+        ExponentialBackoff::new(Duration::from_millis(20), Duration::from_millis(100)),
+    ));
+
+    wait_for_host_online(rdv_addr, "pw-relay-pc").await;
+
+    let auth = ViewerAuth::Password(Some("relay-pw-99".to_owned()));
+    let mut no_prompt =
+        |_: &str| -> std::io::Result<String> { Err(std::io::Error::other("unexpected prompt")) };
+
+    let (mut viewer_enc, transport) =
+        connect_smart_with_auth(rdv_addr, "pw-relay-pc", &auth, &mut no_prompt)
+            .await
+            .expect("password Smart Connect over relay should succeed");
+    assert_eq!(transport, ConnectTransport::Relay(rdv_addr));
+
+    let _ = time::timeout(Duration::from_secs(1), cmd_rx.recv())
+        .await
+        .unwrap();
+    host_state
+        .video_tx
+        .send(VideoFramePacket {
+            is_keyframe: true,
+            timestamp_us: 2026,
+            data: vec![0, 0, 0, 1, 0x67, 0xAA],
+        })
+        .unwrap();
+    let (hdr, body) = time::timeout(Duration::from_secs(1), viewer_enc.recv_packet())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(hdr.msg_type, PacketType::VideoKeyframe);
+    assert_eq!(hdr.timestamp_us, 2026);
+    assert_eq!(body, vec![0, 0, 0, 1, 0x67, 0xAA]);
+
+    let mm = MouseMove { x: 4000, y: 8000 };
+    viewer_enc
+        .send_packet(PacketType::MouseMove, 0, &mm.encode())
+        .await
+        .unwrap();
+    let cmd = time::timeout(Duration::from_secs(1), cmd_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cmd, ViewerCommand::MouseMove(mm));
+
+    rdv_client_task.abort();
+    blackhole_task.abort();
     rdv_task.abort();
 }
