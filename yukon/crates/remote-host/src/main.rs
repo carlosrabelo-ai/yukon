@@ -1,9 +1,15 @@
 use std::env;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use proto::encode_hex;
 use remote_host::config::{load_identity, parse_args, CliAction, USAGE};
-use remote_host::net::{run_direct_listener, HostState};
+use remote_host::net::{run_direct_listener, HostState, ViewerCommand};
+use remote_host::pipeline::{run_capture_loop, run_input_loop};
+use remote_host::platform::{
+    create_default_capturer, create_default_encoder, create_default_input_injector,
+};
 use tokio::net::TcpListener;
 
 #[tokio::main]
@@ -49,7 +55,46 @@ async fn main() -> ExitCode {
             );
 
             let (state, mut cmd_rx) = HostState::new(identity.authorized_keys);
-            tokio::spawn(async move { while cmd_rx.recv().await.is_some() {} });
+            let keyframe_flag = Arc::new(AtomicBool::new(true));
+
+            match (
+                create_default_capturer(),
+                create_default_encoder(config.fps, config.bitrate),
+            ) {
+                (Ok(capturer), Ok(encoder)) => {
+                    tokio::spawn(run_capture_loop(
+                        Arc::clone(&state),
+                        config.fps,
+                        Arc::clone(&keyframe_flag),
+                        capturer,
+                        encoder,
+                    ));
+                }
+                (Err(err), _) | (_, Err(err)) => {
+                    eprintln!(
+                        "remote-host: capture/encode unavailable ({err}); running network-only"
+                    );
+                }
+            }
+
+            match create_default_input_injector() {
+                Ok(injector) => {
+                    tokio::spawn(run_input_loop(cmd_rx, injector, Arc::clone(&keyframe_flag)));
+                }
+                Err(err) => {
+                    eprintln!(
+                        "remote-host: input injector unavailable ({err}); ignoring remote input"
+                    );
+                    let kf = Arc::clone(&keyframe_flag);
+                    tokio::spawn(async move {
+                        while let Some(cmd) = cmd_rx.recv().await {
+                            if matches!(cmd, ViewerCommand::RequestKeyframe) {
+                                kf.store(true, Ordering::SeqCst);
+                            }
+                        }
+                    });
+                }
+            }
 
             tokio::select! {
                 res = run_direct_listener(listener, state) => {

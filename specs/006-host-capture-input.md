@@ -1,6 +1,6 @@
 # 006 — Remote host capture and input
 
-- Status: `implementing`
+- Status: `done`
 - Depends on: `005`
 
 ## Goal
@@ -84,4 +84,4 @@ Check a box only in the change that implements that task. One change implements 
 - [x] 006.1 Define platform traits and `openh264` encoder — create `ScreenCapturer`, `VideoEncoder`, `InputInjector` traits and static `openh264` Baseline zerolatency encoder with unit test.
 - [x] 006.2 Implement Linux backend (`#[cfg(target_os = "linux")]`) — implement X11 MIT-SHM capturer, VA-API/`openh264` encoder selection, and `/dev/uinput` or XTest input injector.
 - [x] 006.3 Implement Windows backend (`#[cfg(target_os = "windows")]`) — implement `IDXGIOutputDuplication` capturer, Media Foundation H.264 (with `openh264` fallback), and `SendInput` (`MOUSEEVENTF_ABSOLUTE`) injector.
-- [ ] 006.4 Wire on-demand capture/encode and input pipeline — connect `active_viewers` gating, `RequestKeyframe` handling, and input dispatch in `crates/remote-host/src/pipeline.rs` with unit tests.
+- [x] 006.4 Wire on-demand capture/encode and input pipeline — connect `active_viewers` gating, `RequestKeyframe` handling, and input dispatch in `crates/remote-host/src/pipeline.rs` with unit tests.
