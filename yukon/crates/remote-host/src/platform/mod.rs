@@ -1,5 +1,7 @@
 use std::fmt;
 
+#[cfg(target_os = "linux")]
+pub mod linux;
 pub mod openh264_enc;
 
 /// Errors returned by platform screen capture, video encoding, or input injection backends.

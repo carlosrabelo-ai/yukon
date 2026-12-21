@@ -1,0 +1,591 @@
+use std::fs::{File, OpenOptions};
+use std::io::Write;
+use std::os::unix::io::AsRawFd;
+use std::path::Path;
+use std::ptr;
+
+use x11rb::connection::Connection;
+use x11rb::protocol::shm::ConnectionExt as ShmConnectionExt;
+use x11rb::protocol::xproto::{self, ConnectionExt as XprotoConnectionExt, ImageFormat, Window};
+use x11rb::protocol::xtest::ConnectionExt as XtestConnectionExt;
+use x11rb::rust_connection::RustConnection;
+use x11rb::CURRENT_TIME;
+
+use super::openh264_enc::OpenH264Encoder;
+use super::{CapturedFrame, HostError, InputInjector, ScreenCapturer, VideoEncoder};
+
+/// Converts an X11 32-bit BGRX/BGRA pixel buffer into tightly packed RGBA8888.
+pub fn bgra_to_rgba(src: &[u8], dst: &mut Vec<u8>) {
+    dst.clear();
+    dst.reserve(src.len());
+    for px in src.as_chunks::<4>().0 {
+        dst.push(px[2]); // R
+        dst.push(px[1]); // G
+        dst.push(px[0]); // B
+        dst.push(255); // A
+    }
+}
+
+/// Maps normalized `0..=65535` cursor coordinates into integer screen pixels `(0..width, 0..height)`.
+#[must_use]
+pub fn norm_to_screen(x_norm: u16, y_norm: u16, width: u32, height: u32) -> (i16, i16) {
+    let max_x = width.saturating_sub(1);
+    let max_y = height.saturating_sub(1);
+    let px = ((u64::from(x_norm) * u64::from(max_x) + 32767) / 65535) as i16;
+    let py = ((u64::from(y_norm) * u64::from(max_y) + 32767) / 65535) as i16;
+    (px, py)
+}
+
+struct ShmSegment {
+    seg_id: u32,
+    addr: *mut u8,
+    size: usize,
+}
+
+// SAFETY: The SHM mapping is exclusively owned by `X11ShmCapturer` and freed on `Drop`.
+unsafe impl Send for ShmSegment {}
+
+/// X11 desktop capturer using MIT-SHM shared memory when supported, with `GetImage` fallback.
+pub struct X11ShmCapturer {
+    conn: RustConnection,
+    root: Window,
+    width: u16,
+    height: u16,
+    shm: Option<ShmSegment>,
+    rgba_buf: Vec<u8>,
+}
+
+impl X11ShmCapturer {
+    /// Connects to the default X11 display and initializes MIT-SHM capture if available.
+    pub fn new() -> Result<Self, HostError> {
+        let (conn, screen_num) = x11rb::connect(None)
+            .map_err(|e| HostError::Capture(format!("failed to connect to X11 display: {e}")))?;
+        let screen = &conn.setup().roots[screen_num];
+        let root = screen.root;
+        let width = screen.width_in_pixels;
+        let height = screen.height_in_pixels;
+        let size = usize::from(width) * usize::from(height) * 4;
+
+        let shm = try_init_shm(&conn, size);
+
+        Ok(Self {
+            conn,
+            root,
+            width,
+            height,
+            shm,
+            rgba_buf: Vec::with_capacity(size),
+        })
+    }
+
+    /// Returns whether MIT-SHM zero-copy shared memory capture is active.
+    #[must_use]
+    pub fn is_shm_active(&self) -> bool {
+        self.shm.is_some()
+    }
+}
+
+fn try_init_shm(conn: &RustConnection, size: usize) -> Option<ShmSegment> {
+    if size == 0 {
+        return None;
+    }
+    let query = conn.shm_query_version().ok()?.reply().ok()?;
+    if !query.shared_pixmaps && query.major_version == 0 {
+        return None;
+    }
+
+    // SAFETY: Standard SysV shared memory allocation for X11 MIT-SHM.
+    let shmid = unsafe { libc::shmget(libc::IPC_PRIVATE, size, libc::IPC_CREAT | 0o600) };
+    if shmid < 0 {
+        return None;
+    }
+
+    // SAFETY: Attaching the newly created segment.
+    let ptr = unsafe { libc::shmat(shmid, ptr::null(), 0) };
+    // Mark for automatic removal once both X11 and this process detach.
+    // SAFETY: `shmid` is valid and `IPC_RMID` ignores the third argument.
+    unsafe {
+        libc::shmctl(shmid, libc::IPC_RMID, ptr::null_mut());
+    }
+
+    if ptr == (-1isize as *mut libc::c_void) || ptr.is_null() {
+        return None;
+    }
+
+    let Ok(seg_id) = conn.generate_id() else {
+        // SAFETY: Detaching valid SHM mapping on XID allocation failure.
+        unsafe {
+            libc::shmdt(ptr);
+        }
+        return None;
+    };
+
+    let attached = match conn.shm_attach(seg_id, shmid as u32, false) {
+        Ok(cookie) => cookie.check().is_ok(),
+        Err(_) => false,
+    };
+    if !attached {
+        // SAFETY: Detaching valid SHM mapping if X11 rejected `shm_attach`.
+        unsafe {
+            libc::shmdt(ptr);
+        }
+        return None;
+    }
+
+    Some(ShmSegment {
+        seg_id,
+        addr: ptr.cast::<u8>(),
+        size,
+    })
+}
+
+impl Drop for X11ShmCapturer {
+    fn drop(&mut self) {
+        if let Some(seg) = self.shm.take() {
+            let _ = self.conn.shm_detach(seg.seg_id);
+            let _ = self.conn.flush();
+            // SAFETY: `seg.addr` was obtained from `libc::shmat` and is detached once.
+            unsafe {
+                libc::shmdt(seg.addr.cast::<libc::c_void>());
+            }
+        }
+    }
+}
+
+impl ScreenCapturer for X11ShmCapturer {
+    fn dimensions(&self) -> (u32, u32) {
+        (u32::from(self.width), u32::from(self.height))
+    }
+
+    fn capture_frame(&mut self) -> Result<Option<CapturedFrame>, HostError> {
+        if let Some(ref seg) = self.shm {
+            self.conn
+                .shm_get_image(
+                    self.root,
+                    0,
+                    0,
+                    self.width,
+                    self.height,
+                    !0u32,
+                    ImageFormat::Z_PIXMAP.into(),
+                    seg.seg_id,
+                    0,
+                )
+                .map_err(|e| HostError::Capture(format!("shm_get_image request failed: {e}")))?
+                .reply()
+                .map_err(|e| HostError::Capture(format!("shm_get_image reply failed: {e}")))?;
+
+            // SAFETY: `shm_get_image` reply completed synchronously; slice length matches `seg.size`.
+            let raw = unsafe { std::slice::from_raw_parts(seg.addr, seg.size) };
+            bgra_to_rgba(raw, &mut self.rgba_buf);
+        } else {
+            let reply = self
+                .conn
+                .get_image(
+                    ImageFormat::Z_PIXMAP,
+                    self.root,
+                    0,
+                    0,
+                    self.width,
+                    self.height,
+                    !0u32,
+                )
+                .map_err(|e| HostError::Capture(format!("get_image request failed: {e}")))?
+                .reply()
+                .map_err(|e| HostError::Capture(format!("get_image reply failed: {e}")))?;
+
+            bgra_to_rgba(&reply.data, &mut self.rgba_buf);
+        }
+
+        Ok(Some(CapturedFrame {
+            width: u32::from(self.width),
+            height: u32::from(self.height),
+            rgba: self.rgba_buf.clone(),
+        }))
+    }
+}
+
+/// Returns whether a Linux DRM render node suitable for VA-API is present on the system.
+#[must_use]
+pub fn vaapi_device_available() -> bool {
+    Path::new("/dev/dri/renderD128").exists()
+}
+
+/// Selects the Linux H.264 encoder (Baseline, no B-frames, zerolatency).
+///
+/// Uses static OpenH264 software encoding for portable Baseline zerolatency output across
+/// X11/Wayland/musl deployments without external FFmpeg or runtime driver crashes.
+pub fn create_video_encoder(fps: u32, bitrate: u32) -> Result<Box<dyn VideoEncoder>, HostError> {
+    let encoder = OpenH264Encoder::new(fps, bitrate)?;
+    Ok(Box::new(encoder))
+}
+
+/// X11 XTest input injector speaking the XTest protocol directly over X11.
+pub struct XTestInputInjector {
+    conn: RustConnection,
+    root: Window,
+    width: u32,
+    height: u32,
+}
+
+impl XTestInputInjector {
+    pub fn new() -> Result<Self, HostError> {
+        let (conn, screen_num) = x11rb::connect(None)
+            .map_err(|e| HostError::Input(format!("failed to connect to X11 for XTest: {e}")))?;
+        conn.xtest_get_version(2, 2)
+            .map_err(|e| HostError::Input(format!("XTest query failed: {e}")))?
+            .reply()
+            .map_err(|e| HostError::Input(format!("XTest extension unavailable: {e}")))?;
+
+        let (root, width, height) = {
+            let screen = &conn.setup().roots[screen_num];
+            (
+                screen.root,
+                u32::from(screen.width_in_pixels),
+                u32::from(screen.height_in_pixels),
+            )
+        };
+        Ok(Self {
+            conn,
+            root,
+            width,
+            height,
+        })
+    }
+
+    fn send_button_click(&mut self, x_button: u8, pressed: bool) -> Result<(), HostError> {
+        let event_type = if pressed {
+            xproto::BUTTON_PRESS_EVENT
+        } else {
+            xproto::BUTTON_RELEASE_EVENT
+        };
+        self.conn
+            .xtest_fake_input(event_type, x_button, CURRENT_TIME, self.root, 0, 0, 0)
+            .map_err(|e| HostError::Input(format!("XTest button event failed: {e}")))?;
+        self.conn
+            .flush()
+            .map_err(|e| HostError::Input(format!("X11 flush failed: {e}")))
+    }
+}
+
+impl InputInjector for XTestInputInjector {
+    fn mouse_move(&mut self, x_norm: u16, y_norm: u16) -> Result<(), HostError> {
+        let (px, py) = norm_to_screen(x_norm, y_norm, self.width, self.height);
+        self.conn
+            .xtest_fake_input(
+                xproto::MOTION_NOTIFY_EVENT,
+                0,
+                CURRENT_TIME,
+                self.root,
+                px,
+                py,
+                0,
+            )
+            .map_err(|e| HostError::Input(format!("XTest motion failed: {e}")))?;
+        self.conn
+            .flush()
+            .map_err(|e| HostError::Input(format!("X11 flush failed: {e}")))
+    }
+
+    fn mouse_button(&mut self, button: u8, pressed: bool) -> Result<(), HostError> {
+        let x_btn = match button {
+            0 | 1 => 1, // Left
+            2 => 2,     // Middle
+            3 => 3,     // Right
+            other => other,
+        };
+        self.send_button_click(x_btn, pressed)
+    }
+
+    fn mouse_scroll(&mut self, dx: i16, dy: i16) -> Result<(), HostError> {
+        if dy != 0 {
+            let btn = if dy > 0 { 4 } else { 5 };
+            let steps = (dy.unsigned_abs().max(1) / 120).clamp(1, 5);
+            for _ in 0..steps {
+                self.send_button_click(btn, true)?;
+                self.send_button_click(btn, false)?;
+            }
+        }
+        if dx != 0 {
+            let btn = if dx < 0 { 6 } else { 7 };
+            let steps = (dx.unsigned_abs().max(1) / 120).clamp(1, 5);
+            for _ in 0..steps {
+                self.send_button_click(btn, true)?;
+                self.send_button_click(btn, false)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn key_event(&mut self, scancode: u16, pressed: bool) -> Result<(), HostError> {
+        // X11 evdev keycodes are Linux evdev scancodes offset by +8.
+        let keycode = scancode.saturating_add(8);
+        if !(8..=255).contains(&keycode) {
+            return Ok(());
+        }
+        let event_type = if pressed {
+            xproto::KEY_PRESS_EVENT
+        } else {
+            xproto::KEY_RELEASE_EVENT
+        };
+        self.conn
+            .xtest_fake_input(event_type, keycode as u8, CURRENT_TIME, self.root, 0, 0, 0)
+            .map_err(|e| HostError::Input(format!("XTest key event failed: {e}")))?;
+        self.conn
+            .flush()
+            .map_err(|e| HostError::Input(format!("X11 flush failed: {e}")))
+    }
+}
+
+// Linux input / uinput constants for `/dev/uinput` evdev virtual device.
+const EV_SYN: u16 = 0x00;
+const EV_KEY: u16 = 0x01;
+const EV_REL: u16 = 0x02;
+const EV_ABS: u16 = 0x03;
+const SYN_REPORT: u16 = 0x00;
+const ABS_X: u16 = 0x00;
+const ABS_Y: u16 = 0x01;
+const REL_WHEEL: u16 = 0x08;
+const REL_HWHEEL: u16 = 0x06;
+const BTN_LEFT: u16 = 0x110;
+const BTN_RIGHT: u16 = 0x111;
+const BTN_MIDDLE: u16 = 0x112;
+
+const UI_SET_EVBIT: libc::c_ulong = 0x4004_5564;
+const UI_SET_KEYBIT: libc::c_ulong = 0x4004_5565;
+const UI_SET_RELBIT: libc::c_ulong = 0x4004_5566;
+const UI_SET_ABSBIT: libc::c_ulong = 0x4004_5567;
+const UI_DEV_CREATE: libc::c_ulong = 0x0000_5501;
+const UI_DEV_DESTROY: libc::c_ulong = 0x0000_5502;
+const UI_ABS_SETUP: libc::c_ulong = 0x401c_5504;
+const UI_DEV_SETUP: libc::c_ulong = 0x405c_5503;
+
+#[repr(C)]
+struct InputId {
+    bustype: u16,
+    vendor: u16,
+    product: u16,
+    version: u16,
+}
+
+#[repr(C)]
+struct UinputSetup {
+    id: InputId,
+    name: [u8; 80],
+    ff_effects_max: u32,
+}
+
+#[repr(C)]
+struct InputAbsinfo {
+    value: i32,
+    minimum: i32,
+    maximum: i32,
+    fuzz: i32,
+    flat: i32,
+    resolution: i32,
+}
+
+#[repr(C)]
+struct UinputAbsSetup {
+    code: u16,
+    absinfo: InputAbsinfo,
+}
+
+#[repr(C)]
+struct InputEvent {
+    tv_sec: libc::time_t,
+    tv_usec: libc::suseconds_t,
+    type_: u16,
+    code: u16,
+    value: i32,
+}
+
+/// Linux `/dev/uinput` evdev virtual keyboard + absolute pointer injector.
+pub struct UinputInputInjector {
+    file: File,
+}
+
+impl UinputInputInjector {
+    pub fn new() -> Result<Self, HostError> {
+        let file = OpenOptions::new()
+            .write(true)
+            .open("/dev/uinput")
+            .map_err(|e| HostError::Input(format!("failed to open /dev/uinput: {e}")))?;
+        let fd = file.as_raw_fd();
+
+        // SAFETY: Standard Linux uinput ioctl device registration on an open `/dev/uinput` fd.
+        unsafe {
+            ioctl_check(fd, UI_SET_EVBIT, libc::c_ulong::from(EV_KEY))?;
+            ioctl_check(fd, UI_SET_EVBIT, libc::c_ulong::from(EV_ABS))?;
+            ioctl_check(fd, UI_SET_EVBIT, libc::c_ulong::from(EV_REL))?;
+            ioctl_check(fd, UI_SET_ABSBIT, libc::c_ulong::from(ABS_X))?;
+            ioctl_check(fd, UI_SET_ABSBIT, libc::c_ulong::from(ABS_Y))?;
+            ioctl_check(fd, UI_SET_RELBIT, libc::c_ulong::from(REL_WHEEL))?;
+            ioctl_check(fd, UI_SET_RELBIT, libc::c_ulong::from(REL_HWHEEL))?;
+
+            for btn in [BTN_LEFT, BTN_RIGHT, BTN_MIDDLE] {
+                ioctl_check(fd, UI_SET_KEYBIT, libc::c_ulong::from(btn))?;
+            }
+            for key in 1u16..=248 {
+                ioctl_check(fd, UI_SET_KEYBIT, libc::c_ulong::from(key))?;
+            }
+
+            for axis in [ABS_X, ABS_Y] {
+                let abs_setup = UinputAbsSetup {
+                    code: axis,
+                    absinfo: InputAbsinfo {
+                        value: 0,
+                        minimum: 0,
+                        maximum: 65535,
+                        fuzz: 0,
+                        flat: 0,
+                        resolution: 0,
+                    },
+                };
+                if libc::ioctl(fd, UI_ABS_SETUP as _, &abs_setup) < 0 {
+                    return Err(HostError::Input("UI_ABS_SETUP ioctl failed".into()));
+                }
+            }
+
+            let mut name = [0u8; 80];
+            let label = b"yukon-virtual-input";
+            name[..label.len()].copy_from_slice(label);
+            let setup = UinputSetup {
+                id: InputId {
+                    bustype: 0x03, // BUS_USB
+                    vendor: 0x1234,
+                    product: 0x5678,
+                    version: 1,
+                },
+                name,
+                ff_effects_max: 0,
+            };
+            if libc::ioctl(fd, UI_DEV_SETUP as _, &setup) < 0 {
+                return Err(HostError::Input("UI_DEV_SETUP ioctl failed".into()));
+            }
+            if libc::ioctl(fd, UI_DEV_CREATE as _) < 0 {
+                return Err(HostError::Input("UI_DEV_CREATE ioctl failed".into()));
+            }
+        }
+
+        Ok(Self { file })
+    }
+
+    fn emit(&mut self, type_: u16, code: u16, value: i32) -> Result<(), HostError> {
+        let ev = InputEvent {
+            tv_sec: 0,
+            tv_usec: 0,
+            type_,
+            code,
+            value,
+        };
+        // SAFETY: `InputEvent` is `#[repr(C)]` plain data matching kernel `struct input_event`.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                (&ev as *const InputEvent).cast::<u8>(),
+                std::mem::size_of::<InputEvent>(),
+            )
+        };
+        self.file
+            .write_all(bytes)
+            .map_err(|e| HostError::Input(format!("uinput write failed: {e}")))
+    }
+
+    fn sync(&mut self) -> Result<(), HostError> {
+        self.emit(EV_SYN, SYN_REPORT, 0)
+    }
+}
+
+unsafe fn ioctl_check(fd: i32, req: libc::c_ulong, val: libc::c_ulong) -> Result<(), HostError> {
+    if libc::ioctl(fd, req as _, val) < 0 {
+        return Err(HostError::Input(format!("uinput ioctl 0x{req:x} failed")));
+    }
+    Ok(())
+}
+
+impl Drop for UinputInputInjector {
+    fn drop(&mut self) {
+        // SAFETY: Destroying the virtual uinput device registered on `self.file`.
+        unsafe {
+            let _ = libc::ioctl(self.file.as_raw_fd(), UI_DEV_DESTROY as _);
+        }
+    }
+}
+
+impl InputInjector for UinputInputInjector {
+    fn mouse_move(&mut self, x_norm: u16, y_norm: u16) -> Result<(), HostError> {
+        self.emit(EV_ABS, ABS_X, i32::from(x_norm))?;
+        self.emit(EV_ABS, ABS_Y, i32::from(y_norm))?;
+        self.sync()
+    }
+
+    fn mouse_button(&mut self, button: u8, pressed: bool) -> Result<(), HostError> {
+        let code = match button {
+            0 | 1 => BTN_LEFT,
+            2 => BTN_MIDDLE,
+            3 => BTN_RIGHT,
+            _ => return Ok(()),
+        };
+        self.emit(EV_KEY, code, i32::from(pressed))?;
+        self.sync()
+    }
+
+    fn mouse_scroll(&mut self, dx: i16, dy: i16) -> Result<(), HostError> {
+        if dy != 0 {
+            self.emit(EV_REL, REL_WHEEL, i32::from(dy.signum()))?;
+        }
+        if dx != 0 {
+            self.emit(EV_REL, REL_HWHEEL, i32::from(dx.signum()))?;
+        }
+        self.sync()
+    }
+
+    fn key_event(&mut self, scancode: u16, pressed: bool) -> Result<(), HostError> {
+        if scancode == 0 || scancode > 248 {
+            return Ok(());
+        }
+        self.emit(EV_KEY, scancode, i32::from(pressed))?;
+        self.sync()
+    }
+}
+
+/// Creates the preferred Linux input injector: `/dev/uinput` when permitted, falling back to X11 XTest.
+pub fn create_input_injector() -> Result<Box<dyn InputInjector>, HostError> {
+    if let Ok(uinput) = UinputInputInjector::new() {
+        return Ok(Box::new(uinput));
+    }
+    Ok(Box::new(XTestInputInjector::new()?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{bgra_to_rgba, create_video_encoder, norm_to_screen};
+    use crate::platform::{CapturedFrame, EncodedPacket};
+
+    #[test]
+    fn test_bgra_to_rgba_conversion() {
+        let src = [10u8, 20, 30, 0, 40, 50, 60, 128];
+        let mut dst = Vec::new();
+        bgra_to_rgba(&src, &mut dst);
+        assert_eq!(dst, vec![30, 20, 10, 255, 60, 50, 40, 255]);
+    }
+
+    #[test]
+    fn test_norm_to_screen_coordinates() {
+        assert_eq!(norm_to_screen(0, 0, 1920, 1080), (0, 0));
+        assert_eq!(norm_to_screen(65535, 65535, 1920, 1080), (1919, 1079));
+        assert_eq!(norm_to_screen(32768, 32768, 1920, 1080), (960, 540));
+    }
+
+    #[test]
+    fn test_linux_encoder_factory_returns_working_encoder() {
+        let mut enc = create_video_encoder(30, 1_500_000).unwrap();
+        let frame = CapturedFrame {
+            width: 160,
+            height: 120,
+            rgba: vec![128u8; 160 * 120 * 4],
+        };
+        let pkt = enc.encode(&frame, true).unwrap();
+        assert!(matches!(pkt, EncodedPacket::Keyframe(bytes) if !bytes.is_empty()));
+    }
+}

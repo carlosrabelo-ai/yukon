@@ -8,3 +8,7 @@ license.workspace = true
 openh264 = "0.9"
 proto = { path = "../proto" }
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+x11rb = { version = "0.13", features = ["shm", "xtest"] }
