@@ -30,6 +30,8 @@ export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER="${CARGO_TARGET_X86_64_PC_WINDO
 echo "Building yukon workspace for Windows ($TARGET, release)..."
 CARGO_TARGET_DIR="$TARGET_DIR" "$CARGO" build --release --manifest-path "$ROOT_DIR/Cargo.toml" --target "$TARGET" --workspace "$@"
 
+mkdir -p "$TARGET_DIR/release"
 for bin in "${BINARIES[@]}"; do
-    echo "Done: $TARGET_DIR/$TARGET/release/${bin}.exe"
+    cp "$TARGET_DIR/$TARGET/release/${bin}.exe" "$TARGET_DIR/release/${bin}.exe"
+    echo "Done: $TARGET_DIR/release/${bin}.exe"
 done

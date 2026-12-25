@@ -12,7 +12,7 @@ VIEWER_BIN="$BIN_DIR/yukon-viewer"
 for bin in "$RDV_BIN" "$HOST_BIN" "$VIEWER_BIN"; do
     if [[ ! -x "$bin" ]]; then
         echo "ERROR: Release binary not found or not executable: $bin" >&2
-        echo "Run 'make build' first." >&2
+        echo "Run 'make build-linux' first." >&2
         exit 1
     fi
 done

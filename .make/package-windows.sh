@@ -3,9 +3,8 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET_DIR="${TARGET_DIR:-${CARGO_TARGET_DIR:-$REPO_ROOT/target}}"
-WIN_TARGET="${WIN_TARGET:-x86_64-pc-windows-gnu}"
 WIN_ARCH="${WIN_ARCH:-amd64}"
-WIN_RELEASE_DIR="$TARGET_DIR/$WIN_TARGET/release"
+WIN_RELEASE_DIR="$TARGET_DIR/release"
 DIST_DIR="${DIST_DIR:-$REPO_ROOT/dist/windows}"
 BINARIES=(yukon-server yukon-host yukon-viewer)
 

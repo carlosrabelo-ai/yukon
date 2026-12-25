@@ -14,7 +14,7 @@ user_home() {
     echo "${HOME}"
 }
 
-# PREFIX=… -> custom prefix; else ~/.local/bin (system-wide via .deb -- see skeleton-deb)
+# PREFIX=… -> custom prefix; else ~/.local/bin (system-wide: make install-system -> /usr/local/bin; .deb: make package -> /usr/bin)
 if [ -n "${PREFIX:-}" ]; then
     INSTALL_DIR="${PREFIX%/}/bin"
 else
@@ -24,7 +24,7 @@ fi
 for bin in "${BINARIES[@]}"; do
     if [ ! -x "$TARGET_DIR/release/$bin" ]; then
         echo "error: missing binary: $TARGET_DIR/release/$bin" >&2
-        echo "hint:  run make build first" >&2
+        echo "hint:  run make build-linux first" >&2
         exit 1
     fi
 done

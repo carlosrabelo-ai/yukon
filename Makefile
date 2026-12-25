@@ -2,7 +2,7 @@ MAKEFLAGS += --no-print-directory
 
 .DEFAULT_GOAL := help
 
-.PHONY: build build-linux build-windows check clean fmt help install lint package package-linux package-windows quality setup smoke test uninstall
+.PHONY: build build-linux build-windows check clean fmt help install install-system lint package package-windows quality setup smoke test uninstall uninstall-system
 
 help: ## Show available targets
 	@$(MAKE) -C yukon help
@@ -10,12 +10,13 @@ help: ## Show available targets
 setup: ## Fetch crate dependencies
 	@$(MAKE) -C yukon setup
 
-build: build-linux ## Alias for build-linux
+build: ## Debug build Linux binaries into target/debug/
+	@$(MAKE) -C yukon build
 
-build-linux: ## Release-build Linux binaries into target/release/
+build-linux: ## Release build Linux binaries into target/release/
 	@$(MAKE) -C yukon build-linux
 
-build-windows: ## Cross-compile Windows binaries into target/x86_64-pc-windows-gnu/release/
+build-windows: ## Cross-compile Windows release binaries into target/release/
 	@$(MAKE) -C yukon build-windows
 
 check: ## Type-check workspace with cargo check
@@ -39,10 +40,14 @@ install: ## Install Linux binaries to ~/.local/bin (requires prior make build-li
 uninstall: ## Remove Linux binaries from ~/.local/bin (sudo only if needed)
 	@$(MAKE) -C yukon uninstall
 
-package: package-linux ## Alias for package-linux
+install-system: ## Install Linux binaries to /usr/local/bin (requires prior make build-linux)
+	@$(MAKE) -C yukon install-system
 
-package-linux: ## Build Linux .deb packages into dist/linux/ (requires prior make build-linux)
-	@$(MAKE) -C yukon package-linux
+uninstall-system: ## Remove Linux binaries from /usr/local/bin
+	@$(MAKE) -C yukon uninstall-system
+
+package: ## Build Linux .deb packages into dist/ (requires prior make build-linux)
+	@$(MAKE) -C yukon package
 
 package-windows: ## Build Windows .zip packages into dist/windows/ (requires prior make build-windows)
 	@$(MAKE) -C yukon package-windows

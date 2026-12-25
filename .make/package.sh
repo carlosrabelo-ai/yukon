@@ -3,7 +3,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TARGET_DIR="${TARGET_DIR:-${CARGO_TARGET_DIR:-$REPO_ROOT/target}}"
-DIST_DIR="${DIST_DIR:-$REPO_ROOT/dist/linux}"
+DIST_DIR="${DIST_DIR:-$REPO_ROOT/dist}"
 BINARIES=(yukon-server yukon-host yukon-viewer)
 
 VERSION="${VERSION:-$(git -C "$REPO_ROOT" describe --tags --always --dirty 2>/dev/null || echo 0.1.0)}"
@@ -50,6 +50,7 @@ for bin in "${BINARIES[@]}"; do
     rm -rf "$STAGE"
     install -D -m 755 "$TARGET_DIR/release/$bin" "$STAGE/usr/bin/$bin"
     mkdir -p "$STAGE/DEBIAN"
+    chmod 0755 "$STAGE/DEBIAN"
 
     cat >"$STAGE/DEBIAN/control" <<EOF
 Package: ${bin}
@@ -66,4 +67,4 @@ EOF
     echo "Package ready: $OUT"
 done
 
-echo "Install with: sudo dpkg -i ${DIST_DIR}/<package>_${VERSION}_${ARCH}.deb"
+echo "Install manually with: sudo dpkg -i ${DIST_DIR}/<package>_${VERSION}_${ARCH}.deb"

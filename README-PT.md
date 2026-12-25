@@ -27,7 +27,7 @@ Suíte nativa e ultraleve de acesso remoto em Rust com streaming direto IP-para-
 ### Compilar a partir do Código-Fonte
 
 ```bash
-make build-linux     # ou: make build
+make build-linux
 ```
 
 Isso gera três binários Linux release stripados em `target/release/`:
@@ -36,13 +36,15 @@ Isso gera três binários Linux release stripados em `target/release/`:
 - `target/release/yukon-host`
 - `target/release/yukon-viewer`
 
-Instale em `~/.local/bin` (padrão), ou defina `PREFIX` para um prefixo personalizado. A instalação para todo o sistema (`/usr/bin`) é feita via pacotes `.deb` individuais (`yukon-server`, `yukon-host`, `yukon-viewer`):
+Instale em `~/.local/bin` (padrão), defina `PREFIX` para um prefixo personalizado, ou instale em `/usr/local/bin` com `make install-system` (`sudo` apenas se necessário). A instalação para todo o sistema via pacotes Debian (`/usr/bin`) usa pacotes `.deb` individuais (`yukon-server`, `yukon-host`, `yukon-viewer`) instalados manualmente via `dpkg`:
 
 ```bash
 make install
 make uninstall
-make package-linux   # ou: make package
-sudo dpkg -i dist/linux/yukon-host_*_*.deb      # ou yukon-viewer / yukon-server
+make install-system     # Instala os binários em /usr/local/bin (sudo apenas se necessário)
+make uninstall-system   # Remove os binários de /usr/local/bin
+make package            # Gera pacotes .deb em dist/
+sudo dpkg -i dist/yukon-host_*_*.deb      # ou yukon-viewer / yukon-server
 ```
 
 ### Cross-Compilation para Windows
@@ -53,7 +55,7 @@ make build-windows
 make package-windows
 ```
 
-Isso compila `target/x86_64-pc-windows-gnu/release/{yukon-server,yukon-host,yukon-viewer}.exe` e gera três arquivos `.zip` para Windows em `dist/windows/` (`yukon-host` inclui `install-service.ps1` e `host.conf.example`).
+Isso compila `target/release/{yukon-server,yukon-host,yukon-viewer}.exe` e gera três arquivos `.zip` para Windows em `dist/windows/` (`yukon-host` inclui `install-service.ps1` e `host.conf.example`).
 
 ## Uso
 
@@ -109,8 +111,8 @@ yukon-host --hash-password
 Quando executado como `root`, `--capture auto` seleciona automaticamente a captura Linux DRM/KMS sem pop-up (`/dev/dri/card*`) e injeção de entrada via `/dev/uinput` — funcionando tanto em Wayland quanto em X11, sem diálogo nem ícone de compartilhamento:
 
 ```bash
-make build && make package
-sudo dpkg -i dist/linux/yukon-host_*_*.deb
+make build-linux && make package
+sudo dpkg -i dist/yukon-host_*_*.deb
 sudo install -d -m 0700 /etc/yukon
 sudo install -m 0600 packaging/linux/host.conf.example /etc/yukon/host.conf
 # Edite /etc/yukon/host.conf com a senha de viewer e o hash admin_password
@@ -222,7 +224,7 @@ yukon/
 ├── crates/yukon-host/    # Captura DRM/Wayland/X11/DXGI, codificador, entrada, Painel de Controle e serviço SCM
 └── crates/yukon-viewer/  # Interface nativa winit + softbuffer, decodificador OpenH264 e Smart Connect
 .cargo/config.toml        # Direciona a saída de build do Cargo para target/ na raiz
-target/                   # Saída de build (target/release/, ignorado no git)
+target/                   # Saída de build (target/debug/, target/release/, ignorado no git)
 packaging/                # Unidade systemd Linux, instalador PowerShell Windows Service e exemplos host.conf
 .make/                    # Scripts de build, testes, qualidade, instalação, pacote .deb, cross-compilation e smoke test
 docs/                     # Guias técnicos (docs/protocol.md, docs/architecture.md)
@@ -234,20 +236,23 @@ Consulte [Protocolo e Criptografia](docs/protocol.md) e [Arquitetura do Sistema]
 ## Desenvolvimento
 
 ```bash
-make setup           # Baixa as dependências dos crates
-make build-linux     # Compila os binários Linux em target/release/ (alias: make build)
-make build-windows   # Faz cross-compilation Windows em target/x86_64-pc-windows-gnu/release/
-make check           # Faz verificação de tipos com cargo check
-make test            # Executa testes unitários e de integração do workspace
-make fmt             # Formata o código do workspace com rustfmt
-make lint            # Executa clippy com -D warnings
-make quality         # Executa rustfmt, clippy (-D warnings), testes e auditorias de dependências
-make install         # Instala os binários Linux em ~/.local/bin (requer make build-linux prévio)
-make uninstall       # Remove os binários Linux de ~/.local/bin
-make package-linux   # Gera pacotes .deb Linux em dist/linux/ (alias: make package)
-make package-windows # Gera pacotes .zip Windows em dist/windows/
-make smoke           # Executa teste smoke ponta a ponta nos binários release Linux
-make clean           # Remove target/ e dist/
+make setup            # Baixa as dependências dos crates
+make build            # Compila os binários Linux (debug) em target/debug/
+make build-linux      # Compila os binários Linux (release) em target/release/
+make build-windows    # Faz cross-compilation Windows (release) em target/release/
+make check            # Faz verificação de tipos com cargo check
+make test             # Executa testes unitários e de integração do workspace
+make fmt              # Formata o código do workspace com rustfmt
+make lint             # Executa clippy com -D warnings
+make quality          # Executa rustfmt, clippy (-D warnings), testes e auditorias de dependências
+make install          # Instala os binários Linux em ~/.local/bin (requer make build-linux prévio)
+make uninstall        # Remove os binários Linux de ~/.local/bin
+make install-system   # Instala os binários Linux em /usr/local/bin (requer make build-linux prévio)
+make uninstall-system # Remove os binários Linux de /usr/local/bin
+make package          # Gera pacotes .deb Linux em dist/ (requer make build-linux prévio)
+make package-windows  # Gera pacotes .zip Windows em dist/windows/ (requer make build-windows prévio)
+make smoke            # Executa teste smoke ponta a ponta nos binários release Linux
+make clean            # Remove target/ e dist/
 ```
 
 ## Licença
